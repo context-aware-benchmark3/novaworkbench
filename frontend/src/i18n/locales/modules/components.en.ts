@@ -1,0 +1,454 @@
+// components (en-US) — must mirror modules/components.ts key-for-key.
+export const components = {
+  breadcrumb: {
+    aria: 'Breadcrumb',
+  },
+  modelSelect: {
+    stageAnalyst: 'Analysis',
+    stageArchitect: 'Design',
+    stageDeveloper: 'Dev',
+    stageAnalystShort: 'An',
+    stageArchitectShort: 'De',
+    stageDeveloperShort: 'Dv',
+    default: 'Default model',
+    defaultWithModel: 'Default model ({{model}})',
+    configTitle: 'Pick a Claude config first, then a model from that config',
+    configAria: 'Config',
+    configDefault: 'Default (unspecified)',
+    activeSuffix: ' (default)',
+    modelAria: 'Model',
+    outOfList: 'Current: {{model}} (not in this config)',
+    noModels: 'This config has no models configured',
+  },
+  devSource: {
+    localTitle: 'Developed on this NovaWorkbench host',
+    local: 'Local dev',
+    agentLabel: 'Agent Server dev',
+    unknownServer: 'Unknown server',
+    agentTip: 'Developed on Agent Server "{{server}}"',
+    modelLine: 'Model: {{model}}',
+  },
+  execEnv: {
+    local: 'Local',
+    localTitle: 'Runs on this NovaWorkbench host',
+    localOption: 'Local execution',
+    agentLabel: 'Agent Server',
+    agentTip: 'Runs on Agent Server "{{server}}"',
+  },
+  markdownViewer: {
+    preview: 'Document preview',
+    close: '✕ Close',
+    closeTitle: 'Close (Esc)',
+  },
+  // markdownImage — hover toolbar shown on every image figure inside
+  // MarkdownRender (plain <img> + mermaid SVG). Lives under `components`
+  // rather than `knowledge` because MarkdownRender is shared app-wide:
+  // knowledge base / design docs / weekly reports / sub-task replies all
+  // render through it.
+  markdownImage: {
+    zoomTitle: 'Zoom in',
+    downloadPngTitle: 'Download PNG (transparent background)',
+    downloadJpgTitle: 'Download JPG (white background)',
+    downloadSvgTitle: 'Download SVG (vector — Mermaid only)',
+    downloadFailPrefix: 'Download failed: ',
+  },
+  folderPicker: {
+    placeholder: 'Path: ~/workspace/my-project',
+    loading: '⏳ Loading…',
+    emptyDir: 'Empty directory',
+    choose: 'Select',
+    selected: 'Selected',
+  },
+  fullscreen: {
+    enter: '⤢ Fullscreen',
+    exit: '⤢ Exit fullscreen',
+    enterTitle: 'Show output fullscreen',
+    exitTitle: 'Exit fullscreen (Esc)',
+  },
+  subTask: {
+    waitForSession: '# Waiting for the main agent session (coding not started)',
+  },
+  subTaskPanel: {
+    title: 'Sub-tasks',
+    preFlightHint: 'Start development in the main agent first — completed children are auto-dispatched.',
+    preFlightCurrent: '(Current requirement: {{title}})',
+    shareSession: 'Shared main-agent session',
+    countSuffix: 'sub-tasks',
+    autoOrchestrateRunning: '🪄 The main agent auto-dispatched {{n}} sub-task(s), waiting for them to finish and produce the summary…',
+    reSplitRunning: '🔄 The main agent is re-splitting the tasks…',
+    reSplitDone: 'Re-split finished',
+    summaryTitle: 'Main agent summary report',
+    summaryCopyBtn: 'Copy summary',
+    summaryCopiedHint: 'Copied',
+    summaryExpandShow: 'Show full report',
+    summaryExpandCollapse: 'Collapse',
+    composerPlaceholder: 'Describe what this sub-task should do… type @ to reference a Skill',
+    modelLabel: 'Sub-task model',
+    execEnvLabel: 'Environment',
+    execEnvHint: 'Defaults to the main task\'s environment; switching to a different one checks out this requirement\'s branch fresh from origin (unpushed local changes won\'t come along).',
+    modelEmptyWarning: '⚠️ No models available in the current Claude config. Configure one under Settings → Claude Configs before starting a sub-task.',
+    composerHint: 'Markdown supported: ## headings, - lists, ```code```. Type @ to reference Skills.',
+    reSplitTitleBusy: 'A sub-task is still running — wait until it finishes before re-splitting',
+    reSplitTitle: 'Have the main agent re-split and auto-dispatch the sub-tasks',
+    reSplitBusy: 'Splitting…',
+    reSplitBtn: '🔄 Re-split',
+    submitBusy: 'Starting…',
+    submitBtn: '🚀 Start sub-task',
+    loading: 'Loading…',
+    empty: 'No sub-tasks yet. Click "🔄 Re-split" to have the main agent decompose and dispatch, or create one manually above.',
+    errLoad: 'Failed to load sub-tasks',
+    errCreate: 'Failed to start sub-task',
+    errReSplit: 'Failed to re-split',
+    stalledHint: "Claude stream went silent and the watchdog terminated the sub-task. Use Continue or Redo to retry, or check whether the task triggered an unusually long IO (npm install, large file edit).",
+    // Banner status texts (batch state machine — see summaryCta derivation).
+    bannerSummarizing: '📝 Main agent is generating the summary report…',
+    bannerSummaryFailed: '❌ Summary report generation failed — click to retry',
+    bannerDispatchingStatus: '🪄 Main agent is dispatching sub-tasks…',
+    bannerAllDoneManual: '✅ All sub-tasks finished — you can generate the summary manually.',
+    // Summary CTA cluster (early / manual / progress).
+    summaryCtaEarlyTitle: 'Skip unfinished sub-tasks and generate the summary directly',
+    summaryCtaEarlyBtn: '📝 Generate summary early',
+    summaryCtaManualTitle: 'Generate the summary for the completed sub-tasks',
+    summaryCtaManualBtn: '📝 Generate summary',
+    summaryRetryBtn: '🔄 Retry summary',
+    summaryCtaProgressTitle: 'Summary in progress',
+    summaryCtaProgressBtn: 'Summarizing…',
+    summarySending: 'Submitting…',
+    summaryConfirmEarly: 'Skip unfinished sub-tasks and generate the summary directly. Continue?',
+    summaryToastOk: '✅ Summary submitted',
+    summaryToastErrPrefix: '❌',
+    summaryToastErrFallback: 'Failed to submit summary',
+    // Session-mode segmented control. Always visible now (was previously
+    // gated by Agent-server / stale-artifact conditions). Three options let
+    // the user pick the conversation-threading policy at manual sub-task
+    // create time:
+    //   - resume      Inherit the parent main-agent session (--fork-session).
+    //   - withContext New session, parent context injected.
+    //   - bare        New session, CLI built-in defaults only.
+    // The `freshHint` survives as the "why is the mode non-default" advisory
+    // shown only when the latest sub-task artifact looks like the legacy
+    // missing-jsonl bug (so a follow-up click pre-selects with_context).
+    // Segmented control: labels stay short enough for one line at a third of
+    // the composer width; the explanation for the picked mode renders in the
+    // single `.sub-session-mode-desc` line below the control.
+    sessionMode: {
+      label: 'Session mode',
+      resume: 'Inherit main session',
+      resumeHint: 'Fork the main coding session id; the sub-task continues the main task\'s conversation',
+      withContext: 'With context',
+      withContextHint: 'New session with the requirement / design / recent parent turns injected into the prompt',
+      bare: 'New session',
+      bareHint: 'Nothing carried — no context, no role system prompt; claude CLI defaults only',
+      freshHint: 'The previous session was not found on the Agent Server. We recommend the "With context" mode — it auto-injects the requirement title, design docs, and the last 10 turns of the previous session as context.',
+    },
+    // v0.5.x: report-detail segmented control. Mirrors sessionMode's shape;
+    // 'auto' lets the backend heuristic decide brief vs full from the prompt
+    // length / structure, 'brief' skips the three-section report, 'full'
+    // forces it.
+    reportMode: {
+      label: 'Report detail',
+      auto: 'Auto',
+      autoHint: 'Short prompts take the brief path, long or multi-step prompts get the full three-section report',
+      brief: 'Brief',
+      briefHint: 'Just do the work; respond with a 1–3 sentence result',
+      full: 'Full',
+      fullHint: 'Force the "Understanding / Implementation / Summary" three-section report',
+    },
+    // Report archive (主 Agent 汇总报告 + 子任务报告 → knowledge).
+    archiveBtn: 'Archive to knowledge base',
+    // Shorter visible label for the pill button when the entry has been
+    // archived. The full archivedTitle stays in the tooltip.
+    archiveArchivedShort: 'Archived',
+    archiveBusy: 'Archiving…',
+    archivedTitle: 'Archived — click to remove',
+    archiveOk: '✅ Archived to knowledge base',
+    archiveErrPrefix: '❌ Archive failed: ',
+    unarchiveOk: '✅ Removed from knowledge base',
+  },
+  subTaskCard: {
+    statusPending: 'Queued',
+    statusRunning: 'Running',
+    statusDone: 'Done',
+    statusError: 'Error',
+    statusStopped: 'Stopped',
+    statusQueued: 'Queued · waiting for the project',
+    retryBadge: '🔁 Auto redo {{count}}/{{max}}',
+    retryBadgeNoMax: '🔁 Auto redo ×{{count}}',
+    retryBadgeTitle: 'The system automatically redid this failed sub-task {{count}} time(s) (limit {{max}}, configurable in Settings → Sub-tasks)',
+    secondsAgo: '{{n}}s ago',
+    minutesAgo: '{{n}}m ago',
+    hoursAgo: '{{n}}h ago',
+    secondsOnly: '{{n}}s',
+    minutesSeconds: '{{m}}m {{s}}s',
+    minutesOnly: '{{m}}m',
+    hoursMinutes: '{{h}}h {{m}}m',
+    hoursOnly: '{{h}}h',
+    liveTicker: '⏱ {{duration}}',
+    logEmpty: '⏳ Waiting for Claude output…',
+    tokenTitle: 'Input / output tokens (incl. cache)',
+    tokenBadge: '🪙 {{cell}}',
+    costTitle: 'Cost of this sub-task',
+    usageLabel: 'Context',
+    usageNoData: 'Waiting for first response…',
+    usageStepLabel: 'Sub-task',
+    usagePercentTitle: '{{pct}}% context used',
+    noTitle: '(no title)',
+    noArtifact: 'No artifact.',
+    copyCliContinue: 'Copy to terminal to continue:',
+    copyCliAdjust: 'Fork from source session (only while sub-task not started):',
+    copyBtn: 'Copy',
+    copied: '✓ Copied',
+    adjustToggle: '+ Follow-up',
+    redoToggle: '🔄 Redo',
+    adjustPlaceholder: 'Adjustment instructions… type @ to reference a Skill',
+    adjustModelLabel: 'Adjustment model',
+    adjustSubmitHint: 'Enter to send · Shift+Enter for newline',
+    cancel: 'Cancel',
+    adjustBusy: 'Starting…',
+    adjustSubmit: '🚀 Send follow-up',
+    redoHint: 'Re-run the task; the new attempt will appear as a child node',
+    redoModelLabel: 'Redo model',
+    redoSubmit: '🚀 Start redo',
+    errAdjust: 'Failed to send follow-up',
+    errRedo: 'Only failed tasks can be redone',
+    // Continue (▶ Continue): --resume the existing claude session on the
+    // SAME sub_task row, preserving the prior artifact until the new run
+    // lands. Available for stopped and errored rows — a user who hit Stop
+    // and then realised they wanted to keep going picks Continue instead
+    // of Redo.
+    continueToggle: 'Continue',
+    continueHint: '--resume the original session; the new attempt will appear as a child node',
+    continueSubmit: '▶ Continue',
+    continueBusy: 'Continuing…',
+    errContinue: 'This sub-task cannot be continued',
+    // Stop (⏹ Stop): interrupt a running sub-task via the backend's
+    // /stop endpoint. The handler routes SIGTERM → WaitDelay 5s → SIGKILL
+    // through JobStore and flips the row to status='stopped' with a
+    // "⏹ 用户中止" artifact prefix. Disabled when the requirement runs on
+    // a remote Agent Server (the backend returns 501 in this iteration).
+    stopToggle: '⏹ Stop',
+    stopConfirm: 'Stop the currently running sub-task?',
+    stopping: '⏹ Stopping…',
+    stopped: 'Stopped',
+    stopRemoteDisabled: 'Stopping is not yet supported for remote Agent Server execution',
+    errStop: 'Failed to stop',
+    // Delete: only offered on failed (error) sub-tasks. Removes this sub-task
+    // and all of its children, and also deletes each row's associated claude
+    // session file (local + remote Agent Server, best-effort).
+    deleteToggle: '🗑 Delete',
+    deleting: 'Deleting…',
+    deleteConfirm: 'Delete this failed sub-task and all of its children? The associated Claude session file will also be removed. This cannot be undone.',
+    errDelete: 'Failed to delete',
+    errContinueNoSession: 'This sub-task cannot be continued: the original session id is empty',
+    sourceAuto: 'Auto',
+    sourceAutoTitle: 'Auto-dispatched by main Agent',
+    sourceManual: 'Manual',
+    sourceManualTitle: 'Manually created by user',
+    // Per-card session-mode badge (only renders for non-default modes;
+    // 'fork' is intentionally hidden). Labels are short so the meta line
+    // stays one row, titles hold the full explanation on hover.
+    sessionModeWithContext: 'With context',
+    sessionModeWithContextTitle: 'New session with requirement / design / recent parent turns injected',
+    // Wording matches the composer's session-mode segment label so the card
+    // badge and the picker read as the same option.
+    sessionModeBare: 'New session',
+    sessionModeBareTitle: 'New session with no context and no role system prompt; claude CLI defaults',
+    // v0.5.x: brief-mode report chip + result block. resultEyebrow is the
+    // small "✅ Result" header on a brief-mode card; resultExpandShow /
+    // resultExpandCollapse mirror the long-content collapse pattern.
+    reportModeBrief: '🪶 Brief',
+    reportModeBriefTitle: 'This sub-task did not generate a three-section report; only a one-paragraph result is shown',
+    resultEyebrow: 'Result',
+    resultErrorEyebrow: 'Error',
+    resultExpandShow: 'Show result',
+    resultExpandCollapse: 'Hide result',
+    // Tree expand/collapse + child count badge for the sub-task tree view.
+    // No _one/_other plural keys: the zh-CN locale uses a single key for this
+    // badge, so we mirror that to keep the two files in lockstep (the i18n
+    // check script enforces parity).
+    treeExpand: 'Show follow-ups',
+    treeCollapse: 'Hide follow-ups',
+    childCount: '{{count}} follow-up(s)',
+    // v0.5.x: 3-phase section titles for manual sub-tasks (Understanding →
+    // Implementation → Summary). phaseEmpty is the inline fallback the
+    // collapsible section shows when its markdown is the empty string (the
+    // component currently hides the entire section instead, but the key is
+    // here so a future inline summary form has a ready-made label).
+    phaseUnderstandingTitle: '🧠 Understanding',
+    phaseImplementationTitle: '🔨 Implementation',
+    phaseSummaryTitle: '📋 Summary',
+    thinkingTitle: '💭 Thinking process',
+    thinkingEmpty: 'No thinking content was recorded',
+    thinkingLoading: 'Loading…',
+    thinkingLoadFailed: 'Failed to load thinking content',
+    phaseEmpty: '(no output for this phase)',
+    phaseUnderstandingLabel: 'Understanding',
+    phaseImplementationLabel: 'Implementation',
+    phaseSummaryLabel: 'Summary',
+    // v0.5.x: Report completion metadata strip — uppercase labels for the
+    // dl/dt/dd grid. Keep terse (under ~14 chars) so dt fits in the 160px
+    // minmax column without wrapping.
+    reportMetaPrompt: 'Prompt',
+    reportMetaCompletedAt: 'Completed',
+    reportMetaModel: 'Model',
+    reportMetaDuration: 'Duration',
+    reportMetaCost: 'Cost',
+    reportMetaRetry: 'Retries',
+    reportEmpty: 'Task ended but Claude produced no output.',
+    phaseStepComplete: 'Done',
+    phaseStepActive: 'In progress',
+    phaseStepPending: 'Pending',
+    // v0.5.x: tool_result collapsible row in the manual sub-task log
+    // (SubTaskPanel.ToolResultRow). Defaults to collapsed; shows a 200-char
+    // preview plus this hint, then renders full Markdown on expand.
+    toolResultExpand: 'Expand tool result',
+    toolResultCollapse: 'Collapse tool result',
+    toolResultTruncated: '(truncated — click to expand)',
+    // v0.5.x: author-authored plan block rendered on manual sub-task cards.
+    // Same emerald motif as the .sub-card-source-manual chip.
+    planEyebrow: 'Your plan',
+    planExpandShow: 'Show plan',
+    planExpandCollapse: 'Hide plan',
+    // push_pr sub-task report card top-of-card PR link chip. Only shown when
+    // source === 'push_pr' AND status === 'done', mirroring the backend's
+    // pr_link SSE event and the "**PR**: <url>" line appended to artifact body.
+    viewPrLink: 'View PR',
+  },
+  createRequirement: {
+    title: 'New requirement',
+    collapse: 'Collapse',
+    kindAria: 'Requirement type',
+    charCount: '{{n}} chars',
+    skipOrganize: 'Skip AI organize',
+    skipOrganizeOn: 'Save the raw description as-is, no AI call',
+    skipOrganizeOff: 'Let AI organize the description into structured Markdown',
+    project: 'Project',
+    projectPlaceholder: 'Select a project',
+    priority: 'Priority',
+    flow: 'Workflow',
+    flowDirect: 'Code now',
+    flowSkipAnalysis: 'Plan + dev',
+    flowNoteDirect: 'Small change — start coding right after creation',
+    flowNoteSkipAnalysis: 'Requirement is clear — go straight to design and coding',
+    submitHintIssue: 'AI turns it into a bug report: symptom / repro / expected / actual.',
+    submitHintIdea: 'AI turns it into an idea note: source / rough plan / open questions.',
+    submitHintRequirement: 'AI turns it into a structured doc: background / goal / features / acceptance criteria.',
+    uploadPdfHint: 'Upload a PDF and it will be parsed into Markdown, then filled into the description below',
+    importFile: 'Import from file',
+    importFileTitle: 'Import .md / .pdf / .docx / .txt — content will fill the description',
+    importFileUnsupported: 'Unsupported format; please choose .md, .pdf, .docx or .txt',
+    importFileConfirm: 'The description already has content. Replace it with the file content?',
+    importFileError: 'Failed to parse file: {{error}}',
+    importing: 'Parsing…',
+    shortcut: '⌘/Ctrl + Enter to submit',
+    saving: 'Creating…',
+    savingOrganize: 'Creating… AI is organizing',
+    errNeedDesc: 'Please enter a description',
+    errNeedProject: 'Please select a project',
+    errCreate: 'Failed to create',
+    createDraftFailed: 'Failed to create draft, please retry',
+    launchPlan: {
+      title: '⚙ Launch plan (optional)',
+      hint: 'Collapsed by default; behaviour matches today when not expanded',
+      manual: 'Manual',
+      manualHint: 'Start manually from the detail page after creation',
+      manualNote: 'Start manually from the detail page after creation',
+      immediate: 'Run immediately',
+      immediateNote: 'Kicks off the workflow right after saving',
+      scheduled: 'Schedule for later',
+      scheduledNote: 'Runs automatically at the planned time',
+      recurrence: 'Recurrence',
+      scheduleOnce: 'One-time',
+      scheduleDaily: 'Daily',
+      scheduleWeekly: 'Weekly',
+      runAt: 'Run at',
+      recurTime: 'Run time',
+      recurDays: 'Run days',
+      designSection: 'Design',
+      designSectionHint: 'Generate the implementation plan',
+      codingSection: 'Code',
+      codingSectionHint: 'Then write and commit the code',
+      wikiSection: 'Knowledge',
+      wikiSectionHint: 'Read the project code and distil a knowledge doc',
+      submitImmediate: 'Create and start',
+      submitScheduled: 'Create and schedule',
+      launchFailed: 'Requirement created, but auto-start failed: {{reason}}. Please start it manually from the detail page.',
+    },
+  },
+
+  codingChat: {
+    compressTitle: 'Compress the developer chat context',
+    compressTitleHint: '📦 Compressed',
+    compressConfirm: 'Have Claude summarize the conversation and compress context?\n\nThis clears the current session id; the next turn will see the compressed summary instead of the full history.',
+    compressFail: 'Compression failed',
+    compressSummaryFallback: '(no compressed summary yet)',
+    compressSummaryLoadFail: '(failed to load summary)',
+    composerTitle: '💬 Follow-up',
+    composerTooltip: 'The follow-up instruction sent to the backend',
+  },
+  devChat: {
+    sentHint: '📤 The follow-up has been sent to the backend',
+    empty: '(empty)',
+    userPrefix: 'You asked:',
+    aiPrefix: '🤖 AI:',
+    thinking: '⏳ Thinking…',
+    placeholder: 'Describe what to change — the AI will confirm its understanding first...\nEnter to send  ·  Shift+Enter for newline',
+    send: 'Send',
+    confirm: '✅ Confirm and start changing',
+    stepLabel: 'Dev follow-up',
+    summaryTitle: '📦 Compressed context summary',
+  },
+  contextUsage: {
+    compressLabel: '📦 Compress context',
+    compressing: '⏳ Compressing…',
+    compressedView: '📦 Compressed · view summary',
+    ariaUsage: 'context usage',
+    rawPct: 'Raw usage {{pct}}%',
+    viewSummary: 'View the compressed summary',
+    compressTitle: 'Have claude summarize the session and clear the context',
+    overLimit: '99%+',
+    overLimitTitle: 'Context at/over limit (raw {{pct}}%; cache hits not counted as new fill)',
+    breakdown: 'input {{input}} · cache create {{cc}} · cache hit {{cr}} · window {{window}}',
+    breakdownNote: 'Percentage counts net new fill only (input + cache creation); cache hits are reused content, not new fill.',
+  },
+  sessionStrip: {
+    ariaLabel: 'Session context usage',
+    analyst: 'Analyst',
+    design: 'Design',
+    coding: 'Dev',
+    compressedBadge: '📦 Compressed',
+    compressedTitle: '{{stage}} stage was compressed',
+    usageTitle: '{{stage}}: {{used}} / {{window}} tokens (raw {{pct}}%)',
+  },
+  scrollToBottom: {
+    ariaLabel: 'Scroll to latest',
+    button: 'Scroll to bottom',
+    newMessages: '↓ {{count}} new messages',
+  },
+
+  // RichDescriptionEditor — Markdown editor with image paste support.
+  // Mirrors the zh locale above; assertSameKeys in i18n/index.ts will
+  // flag drift at startup.
+  richEditor: {
+    toolbarBold: 'Bold',
+    toolbarItalic: 'Italic',
+    toolbarInlineCode: 'Inline code',
+    toolbarLink: 'Link',
+    toolbarList: 'List',
+    toolbarCodeBlock: 'Code block',
+    toolbarImage: 'Insert image',
+    tabEdit: 'Edit',
+    tabPreview: 'Preview',
+    preparing: 'Preparing editor…',
+    previewEmpty: '(empty preview)',
+    draftPreparing: 'Editor is preparing — image upload is temporarily unavailable…',
+    uploadPasted: 'Pasted into the rich-text editor',
+    linkPrompt: 'Link URL',
+    upload_compressing: 'Compressing…',
+    upload_uploading: 'Uploading…',
+    upload_done: 'Uploaded',
+    upload_error: 'Upload failed',
+  },
+} as const;
+
+export default components;

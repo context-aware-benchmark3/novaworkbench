@@ -1,0 +1,223 @@
+.wizard-page { width: 100%; }
+
+/* Step indicator */
+.wizard-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 24px;
+  gap: 0;
+}
+.wizard-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0.4;
+  transition: opacity 0.3s;
+}
+.wizard-step.active { opacity: 1; }
+.wizard-step.done .step-num { background: var(--color-success); color: white; border-color: var(--color-success); }
+.step-num {
+  width: 28px; height: 28px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 2px solid var(--color-border);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+.wizard-step.active .step-num {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.step-label { font-size: 13px; font-weight: 600; color: var(--color-text); }
+.step-line { width: 40px; height: 2px; background: var(--color-border); margin: 0 8px; }
+
+/* Wizard card */
+.wizard-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 24px;
+}
+.wizard-card h2 { font-size: 18px; margin-bottom: 20px; }
+
+/* Chat panel */
+.chat-panel {
+  max-height: 320px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--color-bg);
+  position: relative;
+}
+.chat-msg { margin-bottom: 12px; }
+.chat-msg:last-child { margin-bottom: 0; }
+.chat-role { font-size: 12px; font-weight: 600; color: var(--color-text-muted); display: block; margin-bottom: 2px; }
+.chat-msg.user .chat-role { color: var(--color-primary); }
+.chat-content {
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.chat-msg.ai .chat-content { color: var(--color-text); }
+.chat-msg.user .chat-content {
+  background: var(--color-active);
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--color-text);
+}
+
+.chat-input-row {
+  display: flex; gap: 8px;
+  margin-bottom: 16px;
+}
+.chat-input-row .form-input { flex: 1; }
+
+/* Final requirement */
+.final-req {
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+.final-req h3 { font-size: 14px; margin-bottom: 8px; }
+.final-req pre {
+  white-space: pre-wrap;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+/* Start section */
+.start-section {
+  text-align: center;
+  padding: 24px 0;
+}
+.start-section p { margin-bottom: 12px; color: var(--color-text-secondary); }
+.start-section code { background: var(--color-active); padding: 2px 6px; border-radius: 3px; font-size: 12px; }
+
+.btn-lg { padding: 12px 24px; font-size: 15px; }
+
+/* Coding output */
+.coding-status { text-align: center; padding: 16px; }
+.coding-spinner { font-size: 15px; color: var(--color-primary); font-weight: 600; }
+
+.code-output {
+  max-height: 400px;
+  overflow-y: auto;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.output-line { padding: 1px 0; }
+.output-line.stderr { color: #f87171; }
+
+/* `.form-group`, `.form-input` are defined globally in index.css.
+   `.form-actions` is also global (justify-content:flex-end), but the
+   wizard wants `← 返回` on the left and `下一步/确认/启动编码` on the
+   right — so override with `space-between` on desktop. Mobile sticks
+   the row to the bottom of the viewport further down in this file. */
+.form-actions { justify-content: space-between; }
+
+/* ── Mobile ────────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  /* Step indicator: switch to a vertical, card-like stack on phones so
+     the active step is the only one with a strong visual presence — on
+     a narrow screen the horizontal "1 ─ 2 ─ 3" line cramps into nothing. */
+  .wizard-steps {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 0;
+    margin-bottom: 16px;
+  }
+  .wizard-step {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    opacity: 0.55;
+  }
+  .wizard-step.active {
+    opacity: 1;
+    border-color: var(--color-primary);
+    background: var(--color-parchment, var(--color-surface));
+    box-shadow: 0 0 0 1px var(--color-primary) inset;
+  }
+  .wizard-step.done {
+    opacity: 0.85;
+    border-color: var(--color-success);
+  }
+  .step-line { display: none; }
+  .step-num {
+    width: 24px; height: 24px;
+    font-size: 12px;
+  }
+  .step-label {
+    font-size: 13px;
+    flex: 1;
+    text-align: left;
+  }
+  /* The done marker (a checkmark) replaces the step number when complete. */
+  .wizard-step.done .step-num::before { content: '✓ '; }
+  .wizard-step.done .step-num { font-size: 0; }
+  .wizard-step.done .step-num::before { font-size: 14px; color: var(--color-success); }
+
+  .wizard-card { padding: 16px; }
+
+  .wizard-card h2 { font-size: 16px; margin-bottom: 14px; }
+
+  /* 240px is too short for a real conversation on a phone in landscape and
+     even cramped in portrait — the user can't read context while typing.
+     calc(100dvh - 360px) leaves room for header + stepper + sticky
+     composer + safe-area so the chat fills the available viewport. */
+  .chat-panel {
+    max-height: none;
+    height: calc(100dvh - 360px);
+    min-height: 220px;
+  }
+
+  .code-output { max-height: 300px; }
+
+  /* Stack the chat input so the textarea can take the full row width on
+     narrow screens, and the send button + action buttons sit on their own
+     line where they can be tapped without overlapping the text caret. */
+  .chat-input-row { flex-direction: column; align-items: stretch; }
+  .chat-input-row .form-input { width: 100%; }
+  .chat-input-row .btn { width: 100%; }
+
+  /* Sticky action bar: the wizard's primary CTA (下一步/确认/启动编码)
+     lives at the bottom of the page, and on mobile it pins there so the
+     user doesn't have to scroll back up after typing a long requirement.
+     The bar has its own safe-area padding so the home indicator stays clear. */
+  .form-actions {
+    position: sticky;
+    bottom: var(--tabbar-h);
+    background: var(--color-surface);
+    padding: 10px 0 calc(10px + var(--sab));
+    margin: 16px -16px -16px;
+    border-top: 1px solid var(--color-border);
+    box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.04);
+    z-index: 5;
+  }
+  .form-actions > * { min-height: 44px; }
+
+  /* The wizard card on mobile needs extra bottom padding so its content
+     doesn't get hidden behind the sticky action bar. */
+  .wizard-card {
+    padding-bottom: calc(16px + 72px);
+  }
+}

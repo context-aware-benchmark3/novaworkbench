@@ -1,0 +1,224 @@
+.knowledge-page { width: 100%; }
+
+.kb-toolbar { display: flex; gap: 10px; margin-bottom: 16px; align-items: center; }
+.kb-select, .kb-search {
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 13px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.kb-search { flex: 1; min-width: 200px; }
+
+.kb-tabs { display: flex; gap: 0; margin-bottom: 16px; border-bottom: 2px solid var(--color-border); }
+.kb-tab {
+  padding: 8px 16px;
+  border: none;
+  background: none;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  transition: all 0.15s;
+}
+.kb-tab:hover { color: var(--color-text); }
+.kb-tab.active { color: var(--color-primary); border-bottom-color: var(--color-primary); font-weight: 600; }
+.kb-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-error);
+  color: white;
+  font-size: 11px;
+  min-width: 18px; height: 18px;
+  border-radius: 9px;
+  margin-left: 4px;
+  padding: 0 5px;
+}
+
+.kb-loading, .kb-empty { text-align: center; padding: 40px; color: var(--color-text-muted); }
+
+/* ── Mobile ──────────────────────────────────────────────────────
+   The knowledge page previously had no mobile-specific rules at all — every
+   toolbar, modal, and card was laid out for desktop. On a 375px-wide phone
+   the search input and filters would force the toolbar to wrap unpredictably
+   and the modal would overflow the viewport. These rules reproduce the same
+   desktop layout in a phone-friendly column stack. */
+@media (max-width: 768px) {
+  .kb-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .kb-toolbar > * { flex: 1 1 auto; min-width: 0; }
+  .kb-search { min-width: 0; flex-basis: 100%; }
+  .kb-select { width: 100%; }
+
+  /* 8+ tabs into a column wastes vertical space; horizontal scroll lets the
+     user swipe through them like a native segmented control. */
+  .kb-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .kb-tabs::-webkit-scrollbar { display: none; }
+  .kb-tab {
+    flex-shrink: 0;
+    padding: 10px 14px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .kb-card {
+    padding: 12px;
+  }
+  .kb-card-header { flex-wrap: wrap; gap: 4px 8px; }
+  .kb-card-meta { flex-wrap: wrap; gap: 4px 8px; }
+  .kb-actions { width: 100%; justify-content: flex-end; margin-left: 0; }
+
+  .review-panel { padding: 0; }
+  .review-card { padding: 16px; }
+
+  /* Modal full-screen + form-actions grid are handled by shared utilities
+     in index.css (`.modal-fullscreen`, `.btn-row-2col`). */
+}
+
+.kb-list { }
+.kb-list-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 13px; color: var(--color-text-secondary); }
+
+.kb-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  position: relative;
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.kb-card-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.kb-card-title { font-weight: 600; font-size: 14px; }
+.kb-card-content { font-size: 13px; color: var(--color-text-secondary); margin-bottom: 8px; line-height: 1.6; white-space: pre-wrap; }
+/* Line-clamped preview: uniform card height, hides raw markdown noise. */
+.kb-card-content.kb-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+}
+.kb-card-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--color-text-muted); }
+.kb-tags { display: flex; gap: 4px; }
+.kb-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  border-radius: 3px;
+  font-size: 11px;
+}
+.kb-date, .kb-source, .kb-ref { flex-shrink: 0; }
+.kb-actions { margin-left: auto; display: flex; gap: 4px; }
+
+.kb-type-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  text-transform: uppercase;
+  font-weight: 600;
+  background: var(--color-active);
+  color: var(--color-primary);
+}
+.type-technical_debt { background: #fef3c7; color: #d97706; }
+.type-business_context { background: #dbeafe; color: #2563eb; }
+.type-design_rationale { background: #ede9fe; color: #7c3aed; }
+.type-code_explanation { background: #d1fae5; color: #059669; }
+/* Report-archive categories (主 Agent 汇总报告 + 子任务报告). Distinct
+ * purple/blue so a glance separates the "user curated" types above from
+ * the "auto-distilled" reports. */
+.type-dev_report { background: #ede9fe; color: #6d28d9; }
+.type-subtask_report { background: #dbeafe; color: #1d4ed8; }
+
+.kb-unreviewed { padding: 2px 6px; background: #fef3c7; color: #d97706; border-radius: 3px; font-size: 11px; font-weight: 600; }
+.kb-rejected { padding: 2px 6px; background: #fee2e2; color: #dc2626; border-radius: 3px; font-size: 11px; font-weight: 600; }
+
+/* Review Panel */
+.review-panel { max-width: 700px; margin: 0 auto; }
+.review-progress { text-align: center; margin-bottom: 16px; font-size: 13px; color: var(--color-text-secondary); }
+.review-progress-bar { height: 4px; background: var(--color-border); border-radius: 2px; margin-top: 8px; }
+.review-progress-fill { height: 100%; background: var(--color-primary); border-radius: 2px; transition: width 0.3s; }
+
+.review-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 24px;
+  margin-bottom: 20px;
+}
+.review-card-header { display: flex; gap: 6px; margin-bottom: 12px; }
+.review-card h3 { font-size: 16px; margin-bottom: 12px; }
+.review-content { font-size: 14px; line-height: 1.8; color: var(--color-text-secondary); white-space: pre-wrap; }
+
+.review-actions { display: flex; gap: 10px; justify-content: center; }
+
+/* `.modal-overlay`, `.modal-box`, `.modal-field`, `.modal-actions`,
+   and the mobile bottom-sheet treatment now live in index.css. The
+   Memory dialog uses `modal-fullscreen-overlay` / `modal-fullscreen` so
+   the same component reads as a sheet on phones and a centered card on
+   desktop. */
+
+/* Knowledge card as a whole-card link — opens `/knowledge/view/:id` in a new
+   tab. The inner .kb-card keeps the original visual chrome; we only restyle
+   the link wrapper (no underline, inherit color, block-level for full click
+   surface) plus a hover affordance on the inner card so users feel the
+   card is "alive". The inner icon button (.kb-card-viewlink) handles the
+   explicit "open in new tab" gesture; deleting inside still bubbles through
+   stopPropagation in the JSX. */
+.kb-card-link {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  margin-bottom: 10px;
+}
+.kb-card-link:last-child { margin-bottom: 0; }
+.kb-card-link:hover .kb-card {
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  border-color: var(--color-primary);
+}
+.kb-card-link:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Right-top icon button — gives the user an explicit "open in new tab"
+   affordance that doesn't depend on them realizing the whole card is
+   clickable. 14×14 glyph aligned with the kb-card-header row. */
+.kb-card-viewlink {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.kb-card-link:hover .kb-card-viewlink,
+.kb-card-viewlink:focus-visible {
+  opacity: 1;
+}
+.kb-card-viewlink:hover {
+  background: var(--color-active);
+  color: var(--color-primary);
+}

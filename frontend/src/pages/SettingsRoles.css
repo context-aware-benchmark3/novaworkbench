@@ -1,0 +1,166 @@
+.settings-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.settings-roles .section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.settings-roles .section-header code {
+  background: var(--color-border);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.role-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 20px;
+}
+
+.role-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 24px;
+  margin-bottom: 16px;
+}
+
+.role-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0 0 4px 0;
+}
+
+.role-desc {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  margin: 0 0 6px 0;
+  line-height: 1.5;
+}
+
+.role-key {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-family: monospace;
+}
+
+.role-binding {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  background: var(--color-active);
+  color: var(--color-primary);
+}
+
+.role-binding-default {
+  /* Subtle, communicates "no explicit binding" without screaming about it. */
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+}
+
+.role-binding-bound {
+  /* Bound to a specific config — pop it slightly so users can spot which
+     gateway the role will use. */
+  background: rgba(79, 70, 229, 0.12);
+  color: var(--color-primary);
+}
+
+.role-model-field {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 240px;
+}
+
+.role-model-field label,
+.role-prompt-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.role-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.role-model-row .form-hint {
+  margin-top: 2px;
+}
+
+.role-model-input {
+  width: 100%;
+}
+
+.role-prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.role-prompt-input {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  min-height: 160px;
+}
+
+.role-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.role-toast {
+  background: rgba(79, 70, 229, 0.1);
+  border: 1px solid rgba(79, 70, 229, 0.3);
+  color: var(--color-primary, #4F46E5);
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.role-model-input {
+  cursor: pointer;
+}
+
+/* ── Mobile ──────────────────────────────────────────────────────
+   On phones the role-card-head row (name + model select) used to keep
+   its desktop horizontal layout and squashed both children into ~half
+   the card width each. Stacking vertically + stretching the model
+   field lets the select sit at its natural width and the header name
+   keeps the cap-height baseline. */
+@media (max-width: 768px) {
+  .role-card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .role-model-field {
+    min-width: 0;
+  }
+  .role-card {
+    padding: 16px;
+  }
+  .role-prompt-input {
+    min-height: 140px;
+  }
+}

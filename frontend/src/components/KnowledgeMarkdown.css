@@ -1,0 +1,12 @@
+/* KnowledgeMarkdown — 阅读视图专用 Markdown 排版。
+ *
+ * 排版本体已统一到 `styles/markdown-prose.css` 的 `.md-prose`（此前这里是
+ * MarkdownViewer.css 的一份手工副本，两边会各自漂移）。本文件现在只保留
+ * 阅读视图的尺度差异：正文比卡片内嵌场景大一号，并给长文一个阅读行宽上限。
+ * padding / max-width 仍由外层 .kvp-body 提供。
+ */
+
+.kmd {
+  --md-prose-size: 15px;
+  --md-prose-lh: 1.8;
+}

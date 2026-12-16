@@ -1,0 +1,484 @@
+.app-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  /* Top inset for notched devices (iPhone X+) so the status bar isn't
+     covered. `--sat` is defined in index.css. */
+  padding: var(--sat) 20px 0;
+  height: calc(48px + var(--sat));
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
+
+.app-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--color-text);
+  /* The slab SVG has its own background, so the wrapper shouldn't paint
+     anything that would clip its rounded corners on hover. */
+  line-height: 1;
+}
+
+.nw-mark {
+  /* Subtle "lift" on hover — a hint that the mark is a live element
+     rather than a static asset. Scaled down from the default 1.0 so it
+     doesn't compete with the wordmark for attention. */
+  flex-shrink: 0;
+  display: block;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.app-logo:hover .nw-mark { transform: rotate(-4deg); }
+
+.app-logo-wordmark {
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  color: var(--color-text);
+  /* The wordmark sits beside the slab, not above it — a small offset
+     below the optical baseline keeps the letters from looking
+     "dropped". */
+  display: inline-flex;
+  align-items: baseline;
+}
+.app-logo-nova {
+  /* "Nova" gets the spark/amber color so the wordmark visually echoes
+     the constellation in the icon. This is the one place the amber
+     shows up in the chrome — it ties logo → wordmark into a single
+     signature. */
+  color: var(--color-primary);
+  margin-right: 1px;
+}
+
+/* Hamburger — visible only on mobile */
+.app-hamburger {
+  display: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: 36px;
+  height: 36px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 6px;
+  border-radius: 6px;
+}
+.app-hamburger span {
+  display: block;
+  height: 2px;
+  background: var(--color-text);
+  border-radius: 2px;
+  transition: background 0.15s;
+}
+.app-hamburger:hover span { background: var(--color-primary); }
+
+.app-header-settings {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color 0.15s;
+}
+.app-header-settings:hover { color: var(--color-primary); }
+
+.app-header-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.app-header-user {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-header-admin {
+  font-size: 11px;
+  color: #fff;
+  background: var(--color-primary);
+  padding: 1px 7px;
+  border-radius: 10px;
+}
+
+.app-header-logout {
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  padding: 4px 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.app-header-logout:hover {
+  border-color: var(--color-error);
+  color: var(--color-error);
+}
+
+.app-body {
+  display: flex;
+  flex: 1;
+  position: relative;
+}
+
+/* Mobile overlay behind the open sidebar */
+.sidebar-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  z-index: 199;
+}
+
+/* Close button row inside sidebar — only rendered on mobile */
+.sidebar-close-row {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 8px;
+  border-bottom: 1px solid var(--color-border);
+  margin-bottom: 4px;
+}
+
+.sidebar-close-btn {
+  background: none;
+  border: none;
+  font-size: 18px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  line-height: 1;
+}
+.sidebar-close-btn:hover { color: var(--color-text); background: var(--color-hover); }
+
+.app-sidebar {
+  width: 220px;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  padding: 12px 0;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.nav-item {
+  padding: 10px 20px;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  font-size: 14px;
+  transition: background 0.15s, color 0.15s;
+  border-left: 3px solid transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nav-item > span:last-child {
+  /* The text wrapper sits beside the leading icon. Truncate on overflow so
+     long project names in the sidebar don't break the column width on
+     narrow desktop windows. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-item:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.nav-item.active {
+  background: var(--color-active);
+  color: var(--color-primary);
+  border-left-color: var(--color-primary);
+  font-weight: 600;
+}
+
+.app-main {
+  flex: 1;
+  padding: 24px 32px;
+  /* No scroll container here: the page scrolls with the window, and an
+     overflow-y:auto ancestor would stop `position: sticky` descendants
+     (detail breadcrumbs) from sticking to the viewport. */
+  overflow-x: clip;
+  background: var(--color-bg);
+  min-width: 0;
+}
+
+.app-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* Reserve the home-indicator area on iPhones with notches. */
+  padding: 0 20px var(--sab);
+  height: calc(32px + var(--sab));
+  font-size: 12px;
+  color: var(--color-text-muted);
+  border-top: 1px solid var(--color-border);
+}
+
+/* Service-running status indicator. A 8px emerald circle + soft halo, in
+   the same outline-language as the sidebar nav-item icons so the footer
+   reads as part of the same icon family. */
+.app-footer-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10B981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  flex-shrink: 0;
+}
+
+/* Sidebar nav-row icon — a small lead icon for menu rows. Sized at 18px
+   to match the SVG default; .nav-item already enforces `display:flex` so
+   the icon and the Chinese label share the same row without manual
+   margin hacking. */
+.nav-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--color-text-muted);
+  transition: color 0.15s;
+}
+.nav-item:hover .nav-item-icon { color: var(--color-text); }
+.nav-item.active .nav-item-icon { color: var(--color-primary); }
+
+/* ── Mobile breakpoint ─────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .app-hamburger {
+    display: flex;
+  }
+
+  .app-header-settings {
+    display: none;
+  }
+
+  /* The user/admin badge is the longest piece of text in the header on
+     narrow viewports. Drop the "管理员" suffix (a single chip) so the name
+     itself doesn't get truncated at 100px. */
+  .app-header-admin { display: none; }
+
+  .app-header-user {
+    font-size: 13px;
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app-header {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  /* On mobile the logo shrinks and the section title takes the spotlight
+     — the user is more interested in "我当前在哪个页面" than "这个 app 是
+     什么". The inline back chevron is hidden on the root and on
+     list pages; the sectionLabel resolver sets it for detail routes. */
+  /* On phones the wordmark is hidden — the slab alone is enough to
+     identify the app, and the freed horizontal space is given back to
+     the inline section title so users always know where they are. */
+  .app-logo-wordmark { display: none; }
+  .nw-mark { width: 26px; height: 26px; }
+  .app-header-section {
+    display: inline-flex;
+    align-items: center;
+    /* gap bumped from 6→10px so the back button doesn't crowd the section
+       title; padding-left 10→14 gives the divider line breathing room
+       before the button; margin-left 8→12 balances the logo's wordmark
+       width so the section doesn't feel jammed against the brand mark. */
+    gap: 10px;
+    margin-left: 12px;
+    padding-left: 14px;
+    border-left: 1px solid var(--color-border);
+    min-width: 0;
+    flex: 1;
+  }
+  /* The back button is the only circular control in the chrome — the
+     circle marks it as a primary navigation affordance rather than a
+     UI toggle, and it pairs with the trail-fading chevron (which has a
+     single bright "spark" at the tip) to echo the NovaLogo
+     constellation. */
+  .app-header-back {
+    position: relative;
+    /* Sized to roughly 2× the section title's 15px line-height so it reads
+       as a peer control rather than dominating the row. 32px is still a
+       comfortable tap target on touch devices. */
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    -webkit-tap-highlight-color: transparent;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    transition:
+      color 0.2s ease,
+      border-color 0.2s ease,
+      background 0.2s ease,
+      box-shadow 0.2s ease,
+      transform 0.18s ease;
+  }
+  .app-header-back svg { display: block; }
+  /* Hover halo — a low-opacity primary ring around the button, softer
+     than a border swap. Reads as "focus" rather than "selected". */
+  .app-header-back:hover {
+    color: var(--color-primary);
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.05),
+      0 0 0 3px color-mix(in srgb, var(--color-primary) 12%, transparent);
+  }
+  .app-header-back:focus-visible {
+    outline: none;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.05),
+      0 0 0 3px color-mix(in srgb, var(--color-primary) 28%, transparent);
+  }
+  .app-header-back:active {
+    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+    transform: scale(0.92);
+  }
+  /* Tap ripple — a brief indigo ring expanding outward from the button.
+     The signature micro-interaction: pressing the back affordance emits a
+     short pulse, like an instrument being activated. */
+  .app-header-back::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .app-header-back:active::after {
+    animation: nw-back-ring 0.55s ease-out;
+  }
+  @keyframes nw-back-ring {
+    0% {
+      opacity: 0.55;
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 35%, transparent);
+    }
+    100% {
+      opacity: 0;
+      box-shadow: 0 0 0 14px color-mix(in srgb, var(--color-primary) 0%, transparent);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .app-header-back { transition: none; }
+    .app-header-back:active { transform: none; }
+    .app-header-back:active::after { animation: none; }
+  }
+  .app-header-section-label {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--color-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  /* Logout becomes a round icon on mobile to free up horizontal space for
+     the user name and to give the tap target a proper 44×44 footprint. */
+  .app-header-logout {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 0;
+    position: relative;
+    border-radius: 8px;
+  }
+  .app-header-logout::before {
+    content: '⎋';
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  /* Sidebar slides in as a fixed drawer */
+  .app-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    /* Cap at 85vw so the overlay strip stays visible — 100vw would hide the
+       edge-swipe affordance and trap the user without an obvious "swipe
+       back" gesture on iOS Safari. */
+    width: min(280px, 85vw);
+    z-index: 200;
+    /* Safe area on the top/left/bottom so notched phones don't clip the logo
+       or sit under the home indicator. */
+    padding: var(--sat) 0 var(--sab) var(--sal);
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .app-sidebar.sidebar-open {
+    transform: translateX(0);
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.15);
+  }
+
+  .sidebar-overlay {
+    display: block;
+  }
+
+  /* Show the close button row inside the drawer */
+  .sidebar-close-row {
+    display: flex;
+  }
+
+  /* Tap targets inside the drawer — nav items become tappable rows. */
+  .nav-item {
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+  }
+
+  /* Tighten the main area on small screens but keep at least 16px gutter
+     so content doesn't bleed under the round corners of an iPhone. The
+     padding-bottom override in index.css adds extra space for the tab bar. */
+  .app-main {
+    padding: 14px;
+  }
+
+  /* The footer chrome (host:port + version) wastes a row of vertical space
+     on phones. Hide it on mobile and let users verify the server via the
+     settings page when they need to. */
+  .app-footer { display: none; }
+}

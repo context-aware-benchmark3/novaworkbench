@@ -1,0 +1,1820 @@
+package service
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/novaworkbench/backend/internal/db"
+	"github.com/novaworkbench/backend/internal/model"
+	"github.com/novaworkbench/backend/internal/util"
+)
+
+// SubTaskService is the persistence layer for manually-triggered child agents
+// (sub-tasks) attached to a requirement's developing stage. Each sub-task is a
+// independent claude CLI process that forks the requirement's main-agent
+// session so it inherits the same project / design / conversation context.
+//
+// The service is a thin SQL layer (consistent with RequirementService and
+// other services — no repository abstraction, raw queries through the dialect-
+// aware *db.DB wrapper). All exported methods accept/return model.SubTask so
+// callers (the wizard handler) never have to map columns themselves.
+//
+// Concurrency note: multiple sub-tasks can run in parallel for the same
+// requirement (each spawns its own claude process and writes its own row).
+// There is no cross-row locking here; the handler is responsible for the
+// worktree path / branch isolation that prevents the children from stomping on
+// each other's file edits.
+type SubTaskService struct {
+	db         *db.DB
+	events     *SubTaskEventHub
+	archiveSvc *ReportArchiveService
+}
+
+func NewSubTaskService(database *db.DB, archiveSvc *ReportArchiveService) *SubTaskService {
+	return &SubTaskService{db: database, archiveSvc: archiveSvc}
+}
+
+// SetEvents wires a SubTaskEventHub so MarkRunning / Finish /
+// FinishForSession / MarkStopped can fan a "changed" signal to per-requirement
+// SSE subscribers after each write. The hub is optional — callers that never
+// register an SSE stream simply have no subscribers, and Notify becomes a no-op.
+// This is wired in main.go AFTER both objects exist to avoid constructor
+// order coupling.
+func (s *SubTaskService) SetEvents(events *SubTaskEventHub) {
+	s.events = events
+}
+
+// Events returns the hub (nil if SetEvents was never called). Handlers that
+// own an SSE endpoint call hub.Subscribe / Unsubscribe on this directly.
+func (s *SubTaskService) Events() *SubTaskEventHub {
+	return s.events
+}
+
+// notifyChanged is the internal helper every status-affecting write calls
+// after the DB update commits. It's a no-op when no hub is wired.
+func (s *SubTaskService) notifyChanged(reqID string) {
+	if s.events == nil || reqID == "" {
+		return
+	}
+	s.events.Notify(reqID)
+}
+
+// Create inserts a new sub-task row in the "pending" state. Title defaults to
+// the first 40 characters of prompt (with an ellipsis when truncated) when the
+// caller leaves it blank so the SubTaskPanel always has something to render in
+// its card header. session_id / job_id stay empty — the handler fills them in
+// as it pre-mints the claude session and creates the in-memory JobStore job,
+// so a crash between Create and pre-mint still leaves a recoverable row (the
+// handler can later UpdateSession + UpdateJobID).
+//
+// modelDisplay and sourceSID are stamped up-front so the SubTaskPanel renders
+// the model badge from the moment the row appears (mirrors UpdateModel's
+// behavior) and so an auto-orchestrated sub-task's source_session_id is
+// available for the fork-session path before UpdateSession overwrites it with
+// the freshly pre-minted id. Pass "" for both when the caller doesn't know
+// (manual-create path that fills them via UpdateSession/UpdateModel anyway).
+//
+// batchID + batchSeq tag the row for an orchestration_batches run. Pass ""
+// and 0 for manual sub-tasks; pass the batch id and 1..N sequence number for
+// children of tryAutoOrchestrate. OrchestrationQueue's tick uses these to
+// dispatch children in batch_seq order.
+//
+// parentSubtaskID links this row under a parent sub_task when it was created
+// by Adjust / Redo / Continue. Pass "" for roots (manual StartSubTask / auto-
+// orchestrated children). Drives SubTaskPanel's recursive tree rendering.
+//
+// source stamps the row's provenance tag (see model.SubTaskSource*). Empty
+// defaults to SubTaskSourceManual — pre-existing callers that omit the field
+// keep the original behaviour, while dispatchPushPRSubTask can pass
+// SubTaskSourcePushPR so the idempotency guard can find it later.
+func (s *SubTaskService) Create(reqID, title, prompt, modelDisplay, sourceSID, batchID string, batchSeq int, agentServerID, sessionMode, parentSubtaskID, source, reportMode string) (*model.SubTask, error) {
+	if reqID == "" {
+		return nil, errors.New("requirement_id is required")
+	}
+	if prompt == "" {
+		return nil, errors.New("prompt is required")
+	}
+	if title == "" {
+		title = truncateForTitle(prompt, 40)
+	} else {
+		// Hard cap so a runaway input can't produce a card header wider than
+		// the panel — the rest still lives on the prompt.
+		title = capTitle(title, 80)
+	}
+	if sessionMode == "" {
+		sessionMode = model.SubTaskSessionModeFork
+	}
+	if source == "" {
+		source = model.SubTaskSourceManual
+	}
+	if reportMode == "" {
+		reportMode = model.SubTaskReportModeAuto
+	}
+	id := util.NewID("st")
+	now := time.Now()
+	_, err := s.db.Exec(`INSERT INTO sub_tasks (id, requirement_id, parent_subtask_id, title, prompt, status,
+		model, source_session_id, batch_id, batch_seq, source, agent_server_id,
+		session_mode, report_mode, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, reqID, parentSubtaskID, title, prompt, model.SubTaskStatusPending,
+		modelDisplay, sourceSID, batchID, batchSeq, source, agentServerID,
+		sessionMode, reportMode, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("insert sub_task: %w", err)
+	}
+	return &model.SubTask{
+		ID:               id,
+		RequirementID:    reqID,
+		ParentSubtaskID:  parentSubtaskID,
+		Title:            title,
+		Prompt:           prompt,
+		Status:           model.SubTaskStatusPending,
+		Model:            modelDisplay,
+		SourceSessionID:  sourceSID,
+		BatchID:          batchID,
+		BatchSeq:         batchSeq,
+		Source:           source,
+		AgentServerID:    agentServerID,
+		AgentServerIDSet: true,
+		SessionMode:      sessionMode,
+		ReportMode:       reportMode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}, nil
+}
+
+// CreateWithBatchTx is the in-transaction sibling of Create. tryAutoOrchestrate
+// uses it inside a *db.Tx so the N child inserts and the orchestration_batches
+// insert commit atomically — partial state from a mid-transaction failure is
+// rolled back instead of leaving an orphaned batch with no children (or vice
+// versa). The return value is the same as Create; the caller does not need
+// the tx reference again because the caller owns the rollback/commit.
+//
+// source mirrors Create's parameter — empty falls back to SubTaskSourceAuto
+// (the historical default for batch children). Currently only "auto" rows
+// ever flow through this entry point.
+//
+// reportMode is wired through for symmetry with Create, but the auto-orchestrate
+// path always passes an empty string which normalizes to "auto" — and the
+// phase tracker is gated off for source='auto' anyway, so report_mode has no
+// runtime effect on these rows. Keeping the column populated keeps the column
+// NOT NULL constraint happy and the audit trail uniform.
+func (s *SubTaskService) CreateWithBatchTx(tx *db.Tx, reqID, title, prompt, modelDisplay, sourceSID, batchID string, batchSeq int, agentServerID, sessionMode, parentSubtaskID, source, reportMode string) (*model.SubTask, error) {
+	if tx == nil {
+		return nil, errors.New("tx is required")
+	}
+	if reqID == "" {
+		return nil, errors.New("requirement_id is required")
+	}
+	if prompt == "" {
+		return nil, errors.New("prompt is required")
+	}
+	if title == "" {
+		title = truncateForTitle(prompt, 40)
+	} else {
+		title = capTitle(title, 80)
+	}
+	if sessionMode == "" {
+		sessionMode = model.SubTaskSessionModeFork
+	}
+	if source == "" {
+		source = model.SubTaskSourceAuto
+	}
+	if reportMode == "" {
+		reportMode = model.SubTaskReportModeAuto
+	}
+	id := util.NewID("st")
+	now := time.Now()
+	_, err := tx.Exec(`INSERT INTO sub_tasks (id, requirement_id, parent_subtask_id, title, prompt, status,
+		model, source_session_id, batch_id, batch_seq, source, agent_server_id,
+		session_mode, report_mode, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, reqID, parentSubtaskID, title, prompt, model.SubTaskStatusPending,
+		modelDisplay, sourceSID, batchID, batchSeq, source, agentServerID,
+		sessionMode, reportMode, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("insert sub_task: %w", err)
+	}
+	return &model.SubTask{
+		ID:               id,
+		RequirementID:    reqID,
+		ParentSubtaskID:  parentSubtaskID,
+		Title:            title,
+		Prompt:           prompt,
+		Status:           model.SubTaskStatusPending,
+		Model:            modelDisplay,
+		SourceSessionID:  sourceSID,
+		BatchID:          batchID,
+		BatchSeq:         batchSeq,
+		Source:           source,
+		AgentServerID:    agentServerID,
+		AgentServerIDSet: true,
+		SessionMode:      sessionMode,
+		ReportMode:       reportMode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}, nil
+}
+
+// FindRecentPushForReq returns the most recent sub_tasks row tagged with
+// source='push_pr' for reqID whose status is still pending/running AND whose
+// created_at falls within lookbackSec. It exists so dispatchPushPRSubTask can
+// short-circuit a second "推送并创建 PR" attempt that's still in-flight —
+// without it, a manual click on the page button and the autoPushPR post-
+// development trigger can both spawn child agents and end up committing /
+// pushing twice (see issue log: req_f7bece3eb6cebc18 produced 2 push rows
+// for the same orchestration summary).
+//
+// lookbackSec guards against stale rows left behind by a crash / orphaned
+// goroutine: a row older than the lookback is treated as gone. Recommended
+// value is 90s — comfortably above the typical push+PR round-trip while
+// still collapsing manual+auto races that fire within a few seconds of each
+// other. Returns nil, nil when no candidate exists (the common path).
+func (s *SubTaskService) FindRecentPushForReq(reqID string, lookbackSec int) (*model.SubTask, error) {
+	if reqID == "" {
+		return nil, nil
+	}
+	if lookbackSec <= 0 {
+		lookbackSec = 90
+	}
+	rows, err := s.db.Query(`SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+		session_id, source_session_id, job_id, artifact, model, claude_config_id,
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+		cost_cents, duration_seconds,
+		created_at, updated_at, completed_at, started_at,
+		batch_id, batch_seq, batch_id_seq_run, source,
+		agent_server_id, '' AS agent_server_name,
+		session_mode, retry_count,
+		report_mode,
+		phase_understanding, phase_implementation, phase_summary, phase_emitted
+		FROM sub_tasks
+		WHERE requirement_id = ?
+		  AND source = ?
+		  AND status IN (?, ?)
+		  AND created_at > (NOW() - make_interval(secs => ?))
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`,
+		reqID, model.SubTaskSourcePushPR, model.SubTaskStatusPending, model.SubTaskStatusRunning, lookbackSec)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+		return nil, nil
+	}
+	st, err := scanSubTask(rows)
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// HasCommitPushChild reports whether batchID contains a user/AI-authored
+// child sub-task whose title or prompt describes the commit-push action
+// (提交 / 推送 / push / commit / pr). Rows with source='push_pr' are
+// excluded so the auto-dispatched row can't satisfy its own predicate
+// (i.e. prevent the "auto-dispatch → self-bypass" feedback loop).
+//
+// Used by the split-orchestrator auto-push gates (see
+// backend/internal/handler/wizard_orchestration.go OnBatchDrained +
+// RunOrchestratorSummary) to honor the user intent "auto_push=false but
+// my batch already has a commit-push card" — when this returns true, the
+// caller treats the batch as if auto_push were enabled for that single
+// dispatch. The actual dedup is still owned by
+// OrchestrationBatchService.ClaimAutoPush (one batch = one auto-push) and
+// SubTaskService.FindRecentPushForReq (90s idempotency window), so adding
+// this bypass does not introduce a new race window.
+//
+// Returns (false, nil) when batchID is empty — an empty batch can never
+// contain a commit-push card, so callers can short-circuit without a DB
+// round-trip. SQL keyword matching intentionally uses broad LIKE patterns
+// (high-signal terms only) and is scoped to rows that share a batch_id
+// AND have a non-push_pr source, keeping the false-positive surface
+// (e.g. "提交代码评审") low while still matching both Chinese and English
+// user/AI authoring.
+func (s *SubTaskService) HasCommitPushChild(batchID string) (bool, error) {
+	if batchID == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.db.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM sub_tasks
+		WHERE batch_id = ? AND source <> ? AND (
+		  title LIKE '%提交%' OR title LIKE '%推送%' OR
+		  title LIKE '%push%' OR title LIKE '%commit%' OR title LIKE '%pr%' OR
+		  prompt LIKE '%提交%' OR prompt LIKE '%推送%' OR
+		  prompt LIKE '%push%' OR prompt LIKE '%commit%' OR prompt LIKE '%pr%'
+		))`,
+		batchID, model.SubTaskSourcePushPR).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
+}
+
+// List returns every sub-task attached to reqID, **newest first** —
+// matching the SubTaskPanel sort and the user's expectation that the most
+// recently created card sits at the top. id DESC is the tie-breaker so
+// rows with the same created_at (millisecond ties possible across DBs)
+// keep a stable order.
+func (s *SubTaskService) List(reqID string) ([]model.SubTask, error) {
+	rows, err := s.db.Query(`SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+		session_id, source_session_id, job_id, artifact, model, claude_config_id,
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+		cost_cents, duration_seconds,
+		created_at, updated_at, completed_at, started_at,
+		batch_id, batch_seq, batch_id_seq_run, source,
+		agent_server_id, COALESCE((SELECT name FROM agent_servers WHERE agent_servers.id = sub_tasks.agent_server_id), ''),
+		session_mode, retry_count,
+		report_mode,
+		phase_understanding, phase_implementation, phase_summary, phase_emitted
+		FROM sub_tasks WHERE requirement_id = ? ORDER BY created_at DESC, id DESC`, reqID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.SubTask{}
+	for rows.Next() {
+		st, err := scanSubTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Release the cursor BEFORE the follow-up reads inside attachEffectiveEnv:
+	// SQLite runs with MaxOpenConns == 1, so an open rows handle would block
+	// the requirement lookup / name backfill and deadlock. Close is idempotent
+	// (the deferred call above is now a no-op).
+	rows.Close()
+	s.attachEffectiveEnv(out, s.requirementAgentServerID(reqID))
+	return out, nil
+}
+
+// Get loads one sub-task by id. Returns sql.ErrNoRows when the id doesn't
+// exist so callers can render 404; validation that the row's requirement_id
+// matches the URL parameter happens in the handler, not here (this service
+// stays a thin SQL wrapper).
+func (s *SubTaskService) Get(id string) (*model.SubTask, error) {
+	rows, err := s.db.Query(`SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+		session_id, source_session_id, job_id, artifact, model, claude_config_id,
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+		cost_cents, duration_seconds,
+		created_at, updated_at, completed_at, started_at,
+		batch_id, batch_seq, batch_id_seq_run, source,
+		agent_server_id, COALESCE((SELECT name FROM agent_servers WHERE agent_servers.id = sub_tasks.agent_server_id), ''),
+		session_mode, retry_count,
+		report_mode,
+		phase_understanding, phase_implementation, phase_summary, phase_emitted
+		FROM sub_tasks WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, sql.ErrNoRows
+	}
+	st, err := scanSubTask(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Same ordering constraint as List: close before the follow-up queries.
+	rows.Close()
+	one := []model.SubTask{*st}
+	s.attachEffectiveEnv(one, s.requirementAgentServerID(st.RequirementID))
+	return &one[0], nil
+}
+
+// Subtree returns rootID's row plus every descendant (children linked via
+// parent_subtask_id, transitively). The returned slice has the root first,
+// then rows discovered breadth-first level by level. Returns sql.ErrNoRows
+// when rootID itself does not exist (delegated to Get).
+//
+// It walks the tree in Go rather than with a recursive CTE so it stays
+// portable across SQLite / MySQL / Postgres. Each level runs one query and
+// closes its cursor before the next Query — SQLite runs MaxOpenConns == 1, so
+// an overlapping cursor would deadlock (same discipline as List / Get).
+//
+// The SELECT column list mirrors List / Get and reuses scanSubTask, so
+// SessionID / Status / AgentServerID / AgentServerIDSet are all populated —
+// the delete path needs them to resolve local-vs-remote session teardown.
+func (s *SubTaskService) Subtree(rootID string) ([]model.SubTask, error) {
+	root, err := s.Get(rootID)
+	if err != nil {
+		return nil, err
+	}
+	out := []model.SubTask{*root}
+	frontier := []string{rootID}
+	for len(frontier) > 0 {
+		placeholders := make([]string, len(frontier))
+		args := make([]any, len(frontier))
+		for i, id := range frontier {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := `SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+			session_id, source_session_id, job_id, artifact, model, claude_config_id,
+			input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+			cost_cents, duration_seconds,
+			created_at, updated_at, completed_at, started_at,
+			batch_id, batch_seq, batch_id_seq_run, source,
+			agent_server_id, COALESCE((SELECT name FROM agent_servers WHERE agent_servers.id = sub_tasks.agent_server_id), ''),
+			session_mode, retry_count,
+			report_mode,
+			phase_understanding, phase_implementation, phase_summary, phase_emitted
+			FROM sub_tasks WHERE parent_subtask_id IN (` + strings.Join(placeholders, ",") + `)`
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		var next []string
+		for rows.Next() {
+			st, err := scanSubTask(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, *st)
+			next = append(next, st.ID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		frontier = next
+	}
+	return out, nil
+}
+
+// DeleteByIDs removes the given sub_task rows in a single statement. The caller
+// is responsible for validating the set beforehand (target is 'error', no
+// active rows in the subtree). token_usage rows and in-memory JobStore jobs are
+// intentionally left untouched — usage stays for accounting and jobs age out of
+// the ring buffer on their own. A nil/empty id list is a no-op.
+//
+// Also clears any matching subtask_report knowledge rows BEFORE deleting the
+// sub_tasks themselves: the knowledge.source_ref FK is application-level
+// (no ON DELETE CASCADE), so a delete of the parent row would otherwise leave
+// a dangling knowledge entry pointing at a non-existent sub_task. The
+// archive-svc injection is optional — main.go wires the real one, tests can
+// pass nil to keep the unit test isolated from the knowledge table.
+func (s *SubTaskService) DeleteByIDs(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if s.archiveSvc != nil {
+		if err := s.archiveSvc.DeleteBySourceRefs(SourceTypeSubtaskReport, ids); err != nil {
+			return fmt.Errorf("cleanup subtask_report knowledge: %w", err)
+		}
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	if _, err := s.db.Exec(`DELETE FROM sub_task_thinking WHERE sub_task_id IN (`+strings.Join(placeholders, ",")+`)`, args...); err != nil {
+		return fmt.Errorf("cleanup sub_task_thinking: %w", err)
+	}
+	_, err := s.db.Exec(`DELETE FROM sub_tasks WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	return err
+}
+
+// SaveThinking upserts the model's reasoning text for a sub-task.
+func (s *SubTaskService) SaveThinking(id, content string) error {
+	_, err := s.db.Exec(`INSERT INTO sub_task_thinking (sub_task_id, content, updated_at) VALUES (?, ?, ?)`+
+		s.db.OnConflict("sub_task_id", "content = excluded.content, updated_at = excluded.updated_at"),
+		id, content, time.Now())
+	return err
+}
+
+// GetThinking returns the stored reasoning text, or "" when none was recorded.
+func (s *SubTaskService) GetThinking(id string) (string, error) {
+	var content string
+	err := s.db.QueryRow(`SELECT content FROM sub_task_thinking WHERE sub_task_id = ?`, id).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return content, err
+}
+
+// ListByBatch returns every sub-task attached to batchID, ordered by
+// batch_seq ASC (then created_at ASC as a tie-breaker for the legacy
+// batch_seq=0 manual rows). Used by OrchestrationQueue to enumerate a batch's
+// children when computing summary inputs. Returns an empty slice when the
+// batch has no rows — never nil.
+func (s *SubTaskService) ListByBatch(batchID string) ([]model.SubTask, error) {
+	rows, err := s.db.Query(`SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+		session_id, source_session_id, job_id, artifact, model, claude_config_id,
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+		cost_cents, duration_seconds,
+		created_at, updated_at, completed_at, started_at,
+		batch_id, batch_seq, batch_id_seq_run, source,
+		agent_server_id, COALESCE((SELECT name FROM agent_servers WHERE agent_servers.id = sub_tasks.agent_server_id), ''),
+		session_mode, retry_count,
+		report_mode,
+		phase_understanding, phase_implementation, phase_summary, phase_emitted
+		FROM sub_tasks WHERE batch_id = ?
+		ORDER BY batch_seq ASC, created_at ASC, id ASC`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.SubTask{}
+	for rows.Next() {
+		st, err := scanSubTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// A batch's children all belong to one requirement (tryAutoOrchestrate
+	// creates them under a single requirement_id), so the parent environment
+	// is a single lookup keyed off the first row that carries one. Skipped
+	// entirely for the impossible-but-cheap-to-guard empty-requirement case.
+	rows.Close()
+	parentReqID := ""
+	for i := range out {
+		if out[i].RequirementID != "" {
+			parentReqID = out[i].RequirementID
+			break
+		}
+	}
+	if parentReqID != "" {
+		s.attachEffectiveEnv(out, s.requirementAgentServerID(parentReqID))
+	}
+	return out, nil
+}
+
+// requirementAgentServerID reads the parent requirement's execution
+// environment in one primary-key lookup. Returns "" both when the requirement
+// is local (agent_server_id = ”) and when the row is missing — the caller
+// cannot tell the two apart and does not need to, since both resolve to 本地.
+// Errors are deliberately swallowed (best-effort, mirroring the name backfill)
+// so a sub-task list never fails to render just because the parent row was
+// archived or purged.
+func (s *SubTaskService) requirementAgentServerID(reqID string) string {
+	if reqID == "" {
+		return ""
+	}
+	var id sql.NullString
+	if err := s.db.QueryRow(
+		"SELECT agent_server_id FROM requirements WHERE id = ?", reqID).Scan(&id); err != nil {
+		return ""
+	}
+	return id.String
+}
+
+// attachEffectiveEnv stamps the two display-only EffectiveAgentServer* fields
+// on items, resolving the environment each sub-task ACTUALLY runs in. The rule
+// is the same one SubTaskRunner.resolveEffectiveAgentServer applies at
+// dispatch time, and the two must stay in lockstep:
+//
+//   - AgentServerIDSet == true  → an explicit choice was made (manual pick or
+//     the auto-orchestrator's inheritance at insert time). Use it verbatim,
+//     including the explicit "" (本地) — a deliberate local pick under a
+//     remote parent must NOT be redirected to the parent's server.
+//   - AgentServerIDSet == false → the row predates the column (NULL); fall
+//     back to the parent requirement's agent_server_id.
+//
+// This is the fix for the client-side divergence: AgentServerIDSet is
+// json:"-", so the frontend cannot re-derive the NULL-vs-” distinction and
+// used to read the raw column, showing 本地 for a legacy child that actually
+// ran remotely (and gating its Stop button on the MAIN task's environment).
+//
+// Display-only: the resolved value is never written back to the row.
+// reqAgentServerID is the parent requirement's agent_server_id (callers
+// resolve it once; this function never queries per row).
+//
+// Name backfill uses one grouped SELECT against agent_servers (same shape as
+// RequirementService.attachAgentServerNames) and is best-effort: on query
+// failure the rows keep an empty name and the UI degrades to a name-less
+// badge instead of failing the whole list. Rows whose effective environment is
+// 本地 skip the lookup entirely.
+func (s *SubTaskService) attachEffectiveEnv(items []model.SubTask, reqAgentServerID string) {
+	if len(items) == 0 {
+		return
+	}
+	need := false
+	for i := range items {
+		if items[i].AgentServerIDSet {
+			items[i].EffectiveAgentServerID = items[i].AgentServerID
+		} else {
+			items[i].EffectiveAgentServerID = reqAgentServerID
+		}
+		if items[i].EffectiveAgentServerID != "" {
+			need = true
+		}
+	}
+	if !need {
+		return
+	}
+	rows, err := s.db.Query("SELECT id, name FROM agent_servers")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	names := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if rows.Scan(&id, &name) == nil {
+			names[id] = name
+		}
+	}
+	for i := range items {
+		if n, ok := names[items[i].EffectiveAgentServerID]; ok {
+			items[i].EffectiveAgentServerName = n
+		}
+	}
+}
+
+// CountTerminalByBatch reports the number of children in terminal states
+// (done and error) for batchID. OrchestrationQueue compares this against
+// batch.TotalChildren to decide when to flip a dispatching batch into
+// summarizing. Both counts are returned in a single row scan so the tick
+// goroutine can decide without a second round-trip.
+func (s *SubTaskService) CountTerminalByBatch(batchID string) (done, errored int, err error) {
+	row := s.db.QueryRow(`SELECT
+		COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END), 0)
+		FROM sub_tasks WHERE batch_id=?`,
+		model.SubTaskStatusDone, model.SubTaskStatusError, batchID)
+	var d, e int64
+	if err := row.Scan(&d, &e); err != nil {
+		return 0, 0, fmt.Errorf("count terminal sub_tasks: %w", err)
+	}
+	return int(d), int(e), nil
+}
+
+// ReArmErroredForRetry flips this batch's failed children back to 'pending' so
+// the next tick re-dispatches them, and returns how many rows were re-armed.
+// This is the automatic half of "失败重做"; the manual half is the card's
+// 重做 / 继续 buttons (RedoAsNew / ContinueAsNew), which stay available
+// regardless of the setting.
+//
+// Guards, in the WHERE clause:
+//   - batch_id=?             — only auto-orchestrated children. Manual rows
+//     (batch_id=”) are never re-armed automatically; the user drives those.
+//   - status='error'         — stopped rows are deliberately excluded: the user
+//     halted them on purpose, and silently restarting a
+//     stopped child would fight the user's own action.
+//   - retry_count < retryMax — the hard stop that keeps a deterministically
+//     failing child from looping forever, mirroring
+//     orchestration_batches.summary_attempts /
+//     model.SummaryMaxAttempts. retryMax ≤ 0 short-circuits
+//     to a no-op without touching the DB.
+//
+// The reset mirrors the manual 重做 / 继续 buttons' "clean re-run" semantics —
+// artifact, job_id and completed_at are cleared, and batch_id_seq_run is
+// nulled so the stale heartbeat from the failed run can't make
+// RecoverInterrupted treat the re-armed row as an orphan on the next boot.
+// The caller (the orchestration
+// tick) must run this BEFORE CountTerminalByBatch: a re-armed row leaves the
+// 'error' bucket, so counting first would flip the batch into summarizing a
+// tick before the retry ever got dispatched.
+func (s *SubTaskService) ReArmErroredForRetry(batchID string, retryMax int) (int64, error) {
+	if batchID == "" {
+		return 0, errors.New("batch_id is required")
+	}
+	if retryMax <= 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`UPDATE sub_tasks SET
+		status=?, retry_count=retry_count+1,
+		batch_id_seq_run=NULL, job_id='', artifact='', completed_at=NULL,
+		updated_at=?
+		WHERE batch_id=? AND status=? AND retry_count < ?`,
+		model.SubTaskStatusPending, time.Now(), batchID, model.SubTaskStatusError, retryMax)
+	if err != nil {
+		return 0, fmt.Errorf("re-arm errored sub_tasks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// ClaimNextPending atomically picks the lowest batch_seq pending row for
+// batchID and flips it to running. Used by OrchestrationQueue's tick loop so
+// the (batch_id, batch_seq) ordering is preserved across crash/restart — only
+// one caller can ever own a given (batch_id, batch_seq) at a time, and
+// ClaimNextPending is the single entry point that grants that ownership.
+//
+// Implementation: resolve the candidate id with its own SELECT, flip it with
+// an UPDATE pinned to that id, then read the row back BY THAT ID. The
+// `AND status='pending'` clause on the UPDATE makes the flip conditional — if
+// another writer changed the status between our SELECT and our UPDATE,
+// RowsAffected drops to 0, no row is leaked to a stale caller, and we retry
+// with a fresh candidate. On success the batch_id_seq_run column is stamped
+// with the current time as a heartbeat that RecoverInterrupted inspects on
+// boot.
+//
+// The returned row MUST be the row this call promoted. An earlier version
+// resolved the candidate inside the UPDATE (correlated subquery over
+// status='pending') and then read back the lowest-seq *running* row — the same
+// row only while at most one child runs at a time. At subtask.concurrency=2
+// the second claim promoted seq 2 but returned seq 1, the child already
+// executing, which broke the ownership contract in both directions:
+//
+//   - The caller re-dispatched a LIVE child. ExecuteOrchestratedChild mints a
+//     fresh session id over session_id, so the first goroutine's
+//     FinishForSession stopped matching ("finish bypassed: session_id
+//     mismatch — likely re-claimed mid-run") and a second claude process
+//     worked the same prompt.
+//   - The row actually promoted was never dispatched: it sat at
+//     status='running' with the claim-time heartbeat and no session_id /
+//     job_id, so nothing refreshed the heartbeat. selfHealStaleRunning flipped
+//     it back to pending at exactly staleAfter ("session_id= job_id=<empty>
+//     heartbeat_age=2m0.001s") and the next tick re-entered the loop.
+//
+// Both symptoms are the same root cause, so any future rewrite has to keep
+// promote-side and return-side pinned to one id.
+//
+// The heartbeat MUST be stamped from a bound time.Time in UTC — never from
+// SQL CURRENT_TIMESTAMP, and never from a local-zone time.Time. The
+// stale-detection predicates (RecoverStaleRunningInBatch /
+// RecoverInterrupted) compare this column against a bound cutoff, and on
+// SQLite that comparison is a *string* comparison: the column's DATETIME type
+// name carries NUMERIC affinity, neither operand parses as a number, so
+// SQLite falls back to comparing text. Text only orders by instant when every
+// writer renders the same zone in the same layout. Two ways that broke:
+//
+//   - CURRENT_TIMESTAMP renders second-resolution UTC with no zone
+//     ('2026-09-18 03:32:43') while the driver renders a bound time.Time via
+//     its String() form ('2026-09-18 11:30:43.08 +0800 CST m=+0.03'). Under
+//     UTC+8 the hour field alone ('03' < '11') made *every* heartbeat test
+//     older than the cutoff, on every tick: live children were self-healed
+//     back to pending and re-dispatched, so each sub-task ran under a second
+//     concurrent claude process (observed: heartbeat_age≈4s being healed
+//     against a 2-minute cutoff).
+//   - A local-zone bound time.Time agrees with a local-zone cutoff but not
+//     with rows already written by CURRENT_TIMESTAMP, and inverts entirely at
+//     a negative UTC offset where the local hour field sorts *below* UTC's.
+//
+// UTC on both sides is the one representation that orders correctly against
+// new rows and against CURRENT_TIMESTAMP rows already in a live nova.db. It
+// also strips the monotonic-clock reading that String() would otherwise
+// persist. MySQL/Postgres convert the parameter to a native TIMESTAMP and
+// were never affected, but they stay correct under this rule too.
+//
+// claimMaxAttempts bounds the candidate/flip retry loop in ClaimNextPending.
+// Each lost race means a concurrent writer claimed (or finished) the candidate
+// between our SELECT and our UPDATE; retrying picks the next one. SQLite's
+// single-writer model makes a loss impossible, and on MySQL/Postgres the only
+// competing writers are other queue ticks, so the loop settles immediately —
+// the bound just keeps a pathological interleaving from spinning a tick.
+const claimMaxAttempts = 8
+
+func (s *SubTaskService) ClaimNextPending(batchID string) (*model.SubTask, bool, error) {
+	if batchID == "" {
+		return nil, false, errors.New("batch_id is required")
+	}
+	for attempt := 0; attempt < claimMaxAttempts; attempt++ {
+		var candidateID string
+		err := s.db.QueryRow(`SELECT id FROM sub_tasks
+			 WHERE batch_id=? AND status=?
+			 ORDER BY batch_seq ASC, created_at ASC
+			 LIMIT 1`,
+			batchID, model.SubTaskStatusPending).Scan(&candidateID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("select pending sub_task: %w", err)
+		}
+
+		now := time.Now()
+		// hb is UTC (see docstring); updated_at keeps the local-zone convention
+		// the rest of this table's writes use, since nothing compares it in SQL.
+		hb := now.UTC()
+		// COALESCE(started_at, ?) keeps the original first-start stamp when an
+		// auto-retry (error → pending → running) re-claims the row, so
+		// duration_seconds at Finish still covers the cumulative elapsed time
+		// from the very first attempt — same invariant as MarkRunning above.
+		res, err := s.db.Exec(`UPDATE sub_tasks
+			SET status=?, started_at=COALESCE(started_at, ?), updated_at=?, batch_id_seq_run=?
+			WHERE id=? AND status=?`,
+			model.SubTaskStatusRunning, now, now, hb,
+			candidateID, model.SubTaskStatusPending)
+		if err != nil {
+			return nil, false, fmt.Errorf("claim pending sub_task: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			// Someone else claimed this candidate first; try the next one.
+			continue
+		}
+
+		// Read back BY ID — never by "lowest-seq running row". See the
+		// docstring: a batch may hold several running rows at once, and
+		// handing back one we didn't promote re-dispatches a live child while
+		// stranding the row we did promote.
+		rows, err := s.db.Query(`SELECT id, requirement_id, parent_subtask_id, title, prompt, status,
+			session_id, source_session_id, job_id, artifact, model, claude_config_id,
+			input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+			cost_cents, duration_seconds,
+			created_at, updated_at, completed_at, started_at,
+			batch_id, batch_seq, batch_id_seq_run, source,
+			agent_server_id, COALESCE((SELECT name FROM agent_servers WHERE agent_servers.id = sub_tasks.agent_server_id), ''),
+			session_mode, retry_count,
+			report_mode,
+			phase_understanding, phase_implementation, phase_summary, phase_emitted
+			FROM sub_tasks WHERE id=?`, candidateID)
+		if err != nil {
+			return nil, false, fmt.Errorf("re-select claimed sub_task: %w", err)
+		}
+		if !rows.Next() {
+			rows.Close()
+			return nil, false, fmt.Errorf("claim succeeded but row %s vanished for batch %s", candidateID, batchID)
+		}
+		st, serr := scanSubTask(rows)
+		rows.Close()
+		if serr != nil {
+			return nil, false, serr
+		}
+		return st, true, nil
+	}
+	// Every candidate we picked was claimed by someone else. The rows are
+	// owned and running, so this is the same outcome as "nothing to claim":
+	// the caller releases its slot and the next tick re-evaluates.
+	log.Printf("[sub-task] claim %s: lost %d consecutive races, deferring to next tick", batchID, claimMaxAttempts)
+	return nil, false, nil
+}
+
+// MarkHeartbeat refreshes batch_id_seq_run to the current timestamp for a
+// running sub-task. OrchestrationQueue's per-child goroutine calls this every
+// 5s so RecoverInterrupted can distinguish a live running row from one
+// orphaned by a backend crash — a row whose heartbeat is older than 5 minutes
+// at boot time is treated as orphaned and flipped back to pending for
+// re-dispatch. The status='running' guard means a Finish() that races the
+// heartbeat doesn't accidentally reset the heartbeat on a terminal row.
+//
+// expectedSessionID is the claude session id the goroutine was started with.
+// When non-empty, the UPDATE additionally requires session_id=? — this is the
+// defense against the self-heal/double-dispatch race: if a re-claim has
+// already overwritten session_id (via UpdateSession in the new goroutine's
+// prologue), this heartbeat MUST become a no-op so the row's batch_id_seq_run
+// reflects the new owner. Without this guard, a zombie heartbeat from the
+// original run could keep an orphaned row from being deleted by RecoverStaleRunningInBatch
+// even after the queue has re-claimed and re-launched it. Pass "" to keep the
+// legacy "any running row" behavior (e.g. boot recovery paths that don't have
+// a session id in hand).
+//
+// Returns nil on a successful refresh OR on a 0-row update caused by a session
+// mismatch / status flip — the caller treats both as "heartbeat accepted" and
+// the next tick re-evaluates state from scratch.
+//
+// The stamp is a bound time.Time in UTC, not SQL CURRENT_TIMESTAMP and not a
+// local-zone time — see ClaimNextPending's docstring for the double-dispatch
+// loop that mixing representations caused.
+func (s *SubTaskService) MarkHeartbeat(subTaskID, expectedSessionID string) error {
+	now := time.Now().UTC()
+	if expectedSessionID != "" {
+		_, err := s.db.Exec(`UPDATE sub_tasks SET batch_id_seq_run=?
+			WHERE id=? AND status=? AND session_id=?`,
+			now, subTaskID, model.SubTaskStatusRunning, expectedSessionID)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET batch_id_seq_run=?
+		WHERE id=? AND status=?`,
+		now, subTaskID, model.SubTaskStatusRunning)
+	return err
+}
+
+// UpdateSession stores the pre-minted claude session id and the parent
+// session id it forks from. Called once per sub-task, immediately after
+// Create, before the goroutine spawns the claude CLI — that ordering means a
+// crash between Create and Start still leaves the row recoverable: a follow-up
+// UpdateSession + UpdateJobID + Start picks up where it left off.
+func (s *SubTaskService) UpdateSession(id, sessionID, sourceSessionID string) error {
+	_, err := s.db.Exec(`UPDATE sub_tasks SET session_id=?, source_session_id=?, updated_at=? WHERE id=?`,
+		sessionID, sourceSessionID, time.Now(), id)
+	return err
+}
+
+// UpdateJobID records the in-memory JobStore job id so a page refresh can
+// reconnect to the running child agent via the existing /api/wizard/jobs/...
+// SSE endpoint (the sub-task reuses the wizard job-stream protocol). Pass ""
+// when the job has been evicted by the ring buffer so the UI can stop showing
+// the spinner without losing the row.
+func (s *SubTaskService) UpdateJobID(id, jobID string) error {
+	_, err := s.db.Exec(`UPDATE sub_tasks SET job_id=?, updated_at=? WHERE id=?`,
+		jobID, time.Now(), id)
+	return err
+}
+
+// SetBatchID stamps an existing sub_task row with the given batch_id and
+// batch_seq. Used by the manual-summary path (GenerateSubTaskSummary) to
+// retroactively attach manual children (batch_id=”, batch_seq=0) to a
+// freshly-created summarizing batch so RunOrchestratorSummary's
+// ListByBatch picks them up. Idempotent — re-stamping is harmless because
+// the same row already has the same id, and batch_seq follows the user's
+// existing list order.
+//
+// Auto-orchestrated rows (those already carrying a non-empty batch_id) are
+// silently skipped by the caller (GenerateSubTaskSummary filters them
+// first) so this method doesn't need its own guard — but it does require
+// the row to be in a terminal state when stamped, since a running child
+// forked from the wrong session context would corrupt the next dispatch.
+func (s *SubTaskService) SetBatchID(subTaskID, batchID string, batchSeq int) error {
+	if subTaskID == "" || batchID == "" {
+		return errors.New("sub_task_id and batch_id are required")
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET batch_id=?, batch_seq=?, updated_at=CURRENT_TIMESTAMP
+		WHERE id=? AND status IN (?, ?)`,
+		batchID, batchSeq, subTaskID, model.SubTaskStatusDone, model.SubTaskStatusError)
+	return err
+}
+
+// UpdateModel records the effective model that will be (or was) dispatched to
+// the child agent. The runner persists it up-front (before MarkRunning) so
+// the SubTaskPanel can render the "🪙 claude-sonnet" badge from the moment
+// the row appears, even if Run never runs (e.g. pre-flight error). Finish
+// also stamps this column on terminal success — keeping them in sync is the
+// runner's responsibility.
+func (s *SubTaskService) UpdateModel(id, modelName string) error {
+	_, err := s.db.Exec(`UPDATE sub_tasks SET model=?, updated_at=? WHERE id=?`,
+		modelName, time.Now(), id)
+	return err
+}
+
+// UpdateSource overwrites the provenance tag on a sub_tasks row. Used by
+// dispatchPushPRSubTask to stamp SubTaskSourcePushPR on the row after
+// NewPendingSubTask returns (NewPendingSubTask itself defaults to
+// SubTaskSourceManual). Stamping here keeps the column-level discriminator
+// consistent with what FindRecentPushForReq looks up against.
+func (s *SubTaskService) UpdateSource(id, source string) error {
+	if id == "" || source == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET source=?, updated_at=? WHERE id=?`,
+		source, time.Now(), id)
+	return err
+}
+
+// UpdateClaudeConfigID stamps the claude_configs row the child was actually
+// dispatched against. Written by the runner right after resolution (before the
+// claude subprocess spawns) so the audit trail survives an aborted or failed
+// child; an empty id is a no-op guard against clobbering a good binding with
+// "unresolved".
+func (s *SubTaskService) UpdateClaudeConfigID(id, configID string) error {
+	if id == "" || configID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET claude_config_id=?, updated_at=? WHERE id=?`,
+		configID, time.Now(), id)
+	return err
+}
+
+// UpdateReportMode records the resolved report_mode on the row. Called by
+// SubTaskRunner.Run AFTER it has resolved the user's "auto" choice into the
+// actually-effective "brief" or "full" so the SubTaskCard chip and the
+// finished-render branch both read the value the run actually used (an "auto"
+// row that came in short becomes "brief" here). No-op when the resolved value
+// is empty so a downstream caller that hasn't decided yet doesn't stamp
+// "auto" again.
+func (s *SubTaskService) UpdateReportMode(id, mode string) error {
+	if id == "" || mode == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET report_mode=?, updated_at=? WHERE id=?`,
+		mode, time.Now(), id)
+	return err
+}
+
+// MarkRunning transitions pending → running when the goroutine actually
+// spawns the claude CLI. Kept separate from Create so a Create that fails to
+// ever spawn (e.g. pre-flight error) doesn't leave the row visible as
+// "running" in the UI. Returns the timestamp used so the caller can pass it
+// into Finish() to compute DurationSeconds without re-reading the row.
+func (s *SubTaskService) MarkRunning(id string) (time.Time, error) {
+	now := time.Now()
+	// started_at is COALESCE'd so a second manual Run on a row that already
+	// has a stamped start (a "继续开发" against a previously-finished child)
+	// preserves the original first-start timestamp — Finish's
+	// duration_seconds is computed from that stamp, so flipping it would
+	// silently drop the elapsed time of every earlier attempt.
+	_, err := s.db.Exec(`UPDATE sub_tasks
+		SET status=?, started_at=COALESCE(started_at, ?), updated_at=?
+		WHERE id=?`,
+		model.SubTaskStatusRunning, now, now, id)
+	if err == nil {
+		// Fan-out to per-requirement SSE subscribers so the SubTaskPanel
+		// re-fetches and shows the row as "running" the moment it transitions,
+		// instead of waiting for the 5s poll. Lookup is best-effort — a read
+		// failure means we just skip the broadcast, the poll catches up.
+		if st, gerr := s.Get(id); gerr == nil && st != nil {
+			s.notifyChanged(st.RequirementID)
+			log.Printf("[sub-task-event] %s: sub_task=%s status=running notify", st.RequirementID, id)
+		}
+	}
+	return now, err
+}
+
+// CreateAdjustment inserts a follow-up sub-task that resumes the parent
+// sub-task's session id. The returned row carries the parent's session id in
+// SourceSessionID so the wizard handler spawns the child with
+// --resume <parent_sid> --fork-session, inheriting the parent's
+// implementation transcript + edits the parent made, then writes a fresh
+// adjustments report into Artifact.
+//
+// Title defaults to "调整: <parent title>". prompt is the user's follow-up
+// instruction (e.g. "再补一行单元测试"). The new row's session id is pre-minted
+// by the handler via UpdateSession — service layer only persists the parent
+// reference.
+func (s *SubTaskService) CreateAdjustment(reqID, parentID, prompt string) (*model.SubTask, error) {
+	if reqID == "" || parentID == "" {
+		return nil, errors.New("requirement_id and parent sub_task id are required")
+	}
+	if prompt == "" {
+		return nil, errors.New("prompt is required")
+	}
+	parent, err := s.Get(parentID)
+	if err != nil {
+		return nil, fmt.Errorf("load parent sub_task: %w", err)
+	}
+	if parent.RequirementID != reqID {
+		return nil, fmt.Errorf("parent sub_task belongs to requirement %s, not %s", parent.RequirementID, reqID)
+	}
+	id := util.NewID("st")
+	now := time.Now()
+	adjustTitle := capTitle("调整: "+parent.Title, 80)
+	// The adjustment stays in the SAME execution environment as the sub-task
+	// it forks from — its edits build on the parent's worktree, so inheriting
+	// parent.AgentServerID keeps the follow-up run coherent with where the
+	// parent's code lives. session_mode is inherited too so the card badge
+	// stays consistent across the parent / child pair (an adjustment of a
+	// "bare" sub-task remains "bare", etc.). Falls back to "fork" when the
+	// parent row predates the column (legacy rows scan with DEFAULT).
+	adjustMode := parent.SessionMode
+	if adjustMode == "" {
+		adjustMode = model.SubTaskSessionModeFork
+	}
+	// Inherit the parent's report_mode so a chain of adjustments stays on the
+	// same report shape (an adjustment of a "brief" sub-task remains "brief").
+	// Falls back to "auto" when the parent row predates the column.
+	adjustReportMode := parent.ReportMode
+	if adjustReportMode == "" {
+		adjustReportMode = model.SubTaskReportModeAuto
+	}
+	_, err = s.db.Exec(`INSERT INTO sub_tasks (id, requirement_id, parent_subtask_id, title, prompt, status,
+		source_session_id, source, agent_server_id, session_mode, report_mode, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, reqID, parent.ID, adjustTitle, prompt, model.SubTaskStatusPending,
+		parent.SessionID, model.SubTaskSourceManual, parent.AgentServerID, adjustMode, adjustReportMode, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("insert adjustment sub_task: %w", err)
+	}
+	return &model.SubTask{
+		ID:               id,
+		RequirementID:    reqID,
+		ParentSubtaskID:  parent.ID,
+		Title:            adjustTitle,
+		Prompt:           prompt,
+		Status:           model.SubTaskStatusPending,
+		SourceSessionID:  parent.SessionID,
+		Source:           model.SubTaskSourceManual,
+		AgentServerID:    parent.AgentServerID,
+		AgentServerIDSet: true,
+		SessionMode:      adjustMode,
+		ReportMode:       adjustReportMode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}, nil
+}
+
+// RedoAsNew creates a fresh sub_task row that hangs under the failed parent
+// as a child — replaces the prior in-place RedoReset so the SubTaskPanel can
+// render Redo / Continue / Adjust as a recursive tree. The original failed
+// row stays untouched (status remains 'error') so its card still tells the
+// user "this attempt failed" while the new child carries the fresh attempt.
+//
+// Inheritance from the parent:
+//   - prompt + requirement_id (same work item)
+//   - source_session_id (runner uses this as the --fork-session source so
+//     the redo inherits the same project context as the failed attempt)
+//   - agent_server_id, session_mode (execution environment stays coherent)
+//   - model (when modelOverride is empty)
+//
+// The new row's session_id is left empty — the wizard handler / SubTaskRunner
+// will mint a fresh claude session id via UpdateSession before spawning, the
+// same way a brand-new manual sub-task is initialized.
+func (s *SubTaskService) RedoAsNew(parentID, modelOverride string) (*model.SubTask, error) {
+	if parentID == "" {
+		return nil, errors.New("parent sub_task id is required")
+	}
+	parent, err := s.Get(parentID)
+	if err != nil {
+		return nil, fmt.Errorf("load parent sub_task: %w", err)
+	}
+	modelName := modelOverride
+	if modelName == "" {
+		modelName = parent.Model
+	}
+	title := capTitle("重做: "+parent.Title, 80)
+	redoReportMode := parent.ReportMode
+	if redoReportMode == "" {
+		redoReportMode = model.SubTaskReportModeAuto
+	}
+	id := util.NewID("st")
+	now := time.Now()
+	_, err = s.db.Exec(`INSERT INTO sub_tasks (id, requirement_id, parent_subtask_id, title, prompt, status,
+		model, source_session_id, batch_id, batch_seq, source, agent_server_id,
+		session_mode, report_mode, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, parent.RequirementID, parent.ID, title, parent.Prompt, model.SubTaskStatusPending,
+		modelName, parent.SessionID, "", 0, model.SubTaskSourceManual, parent.AgentServerID,
+		parent.SessionMode, redoReportMode, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("insert redo sub_task: %w", err)
+	}
+	return &model.SubTask{
+		ID:               id,
+		RequirementID:    parent.RequirementID,
+		ParentSubtaskID:  parent.ID,
+		Title:            title,
+		Prompt:           parent.Prompt,
+		Status:           model.SubTaskStatusPending,
+		Model:            modelName,
+		SourceSessionID:  parent.SessionID,
+		BatchID:          "",
+		BatchSeq:         0,
+		Source:           model.SubTaskSourceManual,
+		AgentServerID:    parent.AgentServerID,
+		AgentServerIDSet: true,
+		SessionMode:      parent.SessionMode,
+		ReportMode:       redoReportMode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}, nil
+}
+
+// ContinueAsNew is the Continue-path twin of RedoAsNew — it inserts a fresh
+// child row that hangs under the parent (status must be 'error' or 'stopped')
+// instead of re-arming the parent in place. The handler's runner then spawns
+// the new attempt with `--resume <parent.SessionID>`, so the conversation
+// continues from where the old run stopped (whether that was a manual Stop,
+// a graceful error exit, or a mid-run crash). The parent's session_id and
+// session_mode are inherited verbatim so the resume path lands in the same
+// context the parent left behind.
+//
+// Like RedoAsNew, the original row keeps its terminal status so the SubTaskPanel
+// shows the failure history alongside the new attempt.
+func (s *SubTaskService) ContinueAsNew(parentID, modelOverride string) (*model.SubTask, error) {
+	if parentID == "" {
+		return nil, errors.New("parent sub_task id is required")
+	}
+	parent, err := s.Get(parentID)
+	if err != nil {
+		return nil, fmt.Errorf("load parent sub_task: %w", err)
+	}
+	if parent.Status != model.SubTaskStatusError && parent.Status != model.SubTaskStatusStopped {
+		return nil, fmt.Errorf("continue requires parent in error or stopped, got %q", parent.Status)
+	}
+	modelName := modelOverride
+	if modelName == "" {
+		modelName = parent.Model
+	}
+	continueMode := parent.SessionMode
+	if continueMode == "" {
+		continueMode = model.SubTaskSessionModeFork
+	}
+	continueReportMode := parent.ReportMode
+	if continueReportMode == "" {
+		continueReportMode = model.SubTaskReportModeAuto
+	}
+	title := capTitle("继续: "+parent.Title, 80)
+	id := util.NewID("st")
+	now := time.Now()
+	_, err = s.db.Exec(`INSERT INTO sub_tasks (id, requirement_id, parent_subtask_id, title, prompt, status,
+		model, source_session_id, batch_id, batch_seq, source, agent_server_id,
+		session_mode, report_mode, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, parent.RequirementID, parent.ID, title, parent.Prompt, model.SubTaskStatusPending,
+		modelName, parent.SessionID, "", 0, model.SubTaskSourceManual, parent.AgentServerID,
+		continueMode, continueReportMode, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("insert continue sub_task: %w", err)
+	}
+	return &model.SubTask{
+		ID:               id,
+		RequirementID:    parent.RequirementID,
+		ParentSubtaskID:  parent.ID,
+		Title:            title,
+		Prompt:           parent.Prompt,
+		Status:           model.SubTaskStatusPending,
+		Model:            modelName,
+		SourceSessionID:  parent.SessionID,
+		BatchID:          "",
+		BatchSeq:         0,
+		Source:           model.SubTaskSourceManual,
+		AgentServerID:    parent.AgentServerID,
+		AgentServerIDSet: true,
+		SessionMode:      continueMode,
+		ReportMode:       continueReportMode,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}, nil
+}
+
+// MarkStopped flips a running sub_task into the "stopped" terminal state
+// and prepends a banner to the artifact so the UI can show "you stopped
+// this earlier, here is what was on screen" without losing the prior
+// report. The banner format is:
+//
+//	⏹ 用户中止于 <RFC3339 timestamp>
+//
+//	原结果：
+//	<priorArtifact verbatim>
+//
+// session_id / source_session_id / prompt / token counters / cost /
+// duration are deliberately NOT touched — the row stays semantically
+// "the same sub_task, just halted by the user", and a follow-up
+// Continue or Redo will overwrite or keep these as appropriate.
+func (s *SubTaskService) MarkStopped(subTaskID, priorArtifact string) error {
+	if subTaskID == "" {
+		return errors.New("sub_task_id is required")
+	}
+	now := time.Now()
+	banner := "⏹ 用户中止于 " + now.Format(time.RFC3339) + "\n\n原结果：\n"
+	newArtifact := banner + priorArtifact
+	_, err := s.db.Exec(`UPDATE sub_tasks SET status=?, artifact=?, completed_at=?, updated_at=? WHERE id=?`,
+		model.SubTaskStatusStopped, newArtifact, now, now, subTaskID)
+	if err == nil {
+		if st, gerr := s.Get(subTaskID); gerr == nil && st != nil {
+			s.notifyChanged(st.RequirementID)
+			log.Printf("[sub-task-event] %s: sub_task=%s status=stopped notify", st.RequirementID, subTaskID)
+		}
+	}
+	return err
+}
+
+// Finish is the terminal write: status (done | error), artifact Markdown, the
+// effective model, terminal token usage, resolved cost (cents), and wall-
+// clock duration. completed_at is stamped automatically when status moves
+// out of running. artifact is the durable report — even if the JobStore ring
+// buffer later evicts the live job, the Markdown stays.
+//
+// startTime is the wall-clock instant the sub-task entered "running" —
+// produced by MarkRunning's return value. Pass time.Time{} to skip duration
+// computation (e.g. when called from a CreateAdjustment path that doesn't
+// care about wall-clock); the column then stays at its default 0.
+func (s *SubTaskService) Finish(id, status, artifact, modelName string, tokens model.SubTaskTokens, costCents int, startTime time.Time) error {
+	return s.finishInternal(id, status, artifact, modelName, tokens, costCents, startTime, "")
+}
+
+// FinishForSession is the idempotent twin of Finish: it refuses to write when
+// the row's stored session_id has already been overwritten by a re-claim
+// (orchestration self-heal re-launched the same sub_task). This is the
+// defense against the "same child row finished twice, twice spawned a new
+// claude process" race reported in req_650ea321dcab5195: a goroutine that
+// started before the re-claim would call Finish with status='done' and
+// silently clobber the row again, double-counting tokens and double-finishing
+// the row. With expectedSessionID set, FinishForSession first reads
+// sub_tasks.session_id and only writes when it matches. A 0-row UPDATE is a
+// no-op (no error) and is logged at debug level so the false-positive path
+// is still observable.
+//
+// Pass expectedSessionID="" to fall through to the legacy Finish semantics —
+// the existing call sites that don't have a session id in hand keep working.
+func (s *SubTaskService) FinishForSession(id, expectedSessionID, status, artifact, modelName string, tokens model.SubTaskTokens, costCents int, startTime time.Time) error {
+	return s.finishInternal(id, status, artifact, modelName, tokens, costCents, startTime, expectedSessionID)
+}
+
+// finishInternal is the shared terminal-write body. expectedSessionID when
+// non-empty turns the UPDATE into a session-id-conditional write so a stale
+// goroutine cannot clobber a row that a re-claim has already finished (or is
+// actively running under a fresh session). The duration / artifact / token
+// columns stay untouched on mismatch — exactly what we want, because the new
+// owner is the authoritative terminal writer.
+func (s *SubTaskService) finishInternal(id, status, artifact, modelName string, tokens model.SubTaskTokens, costCents int, startTime time.Time, expectedSessionID string) error {
+	now := time.Now()
+	duration := 0
+	if !startTime.IsZero() {
+		duration = int(now.Sub(startTime).Round(time.Second).Seconds())
+		if duration < 0 {
+			duration = 0
+		}
+	}
+	if expectedSessionID != "" {
+		_, err := s.db.Exec(`UPDATE sub_tasks SET status=?, artifact=?, model=?,
+			input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+			cost_cents=?, duration_seconds=?,
+			completed_at=?, updated_at=? WHERE id=? AND session_id=?`,
+			status, artifact, modelName,
+			tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+			costCents, duration,
+			now, now, id, expectedSessionID)
+		if err == nil {
+			if st, gerr := s.Get(id); gerr == nil && st != nil {
+				s.notifyChanged(st.RequirementID)
+				log.Printf("[sub-task-event] %s: sub_task=%s status=%s notify (session-conditional)", st.RequirementID, id, status)
+			}
+		}
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET status=?, artifact=?, model=?,
+		input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+		cost_cents=?, duration_seconds=?,
+		completed_at=?, updated_at=? WHERE id=?`,
+		status, artifact, modelName,
+		tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+		costCents, duration,
+		now, now, id)
+	if err == nil {
+		if st, gerr := s.Get(id); gerr == nil && st != nil {
+			s.notifyChanged(st.RequirementID)
+			log.Printf("[sub-task-event] %s: sub_task=%s status=%s notify", st.RequirementID, id, status)
+		}
+	}
+	return err
+}
+
+// UpdateRunStatsOnStop is the post-stop reconciliation write: it stamps the
+// final token usage / cost / duration / model / completed_at WITHOUT touching
+// status or artifact. Called from SubTaskRunner.finishSubTask when it observes
+// that the row was already flipped to SubTaskStatusStopped by StopSubTask —
+// that handler has already prepended the "⏹ 用户中止于 …" banner to artifact,
+// so overwriting it with the claude finalResult here would clobber the user-
+// initiated stop signal and the partial report it was meant to preserve.
+//
+// Without this helper the only choice would be to skip the whole Finish call
+// for stopped rows, but then token usage / cost / duration would stay at zero
+// forever (and the dashboard / SubTaskCard header would show "—" instead of
+// the resolved amount).
+//
+// expectedSessionID — same idempotency contract as FinishForSession. Pass ""
+// for the original 6-arg behavior. When non-empty, the UPDATE only fires when
+// the row's session_id matches, so a stale post-stop reconcile cannot
+// overwrite token stats for a row that a re-claim has already finished under
+// a fresh session.
+func (s *SubTaskService) UpdateRunStatsOnStop(id, expectedSessionID, modelName string, tokens model.SubTaskTokens, costCents int, startTime time.Time) error {
+	now := time.Now()
+	duration := 0
+	if !startTime.IsZero() {
+		duration = int(now.Sub(startTime).Round(time.Second).Seconds())
+		if duration < 0 {
+			duration = 0
+		}
+	}
+	if expectedSessionID != "" {
+		_, err := s.db.Exec(`UPDATE sub_tasks SET model=?,
+			input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+			cost_cents=?, duration_seconds=?, completed_at=?, updated_at=?
+			WHERE id=? AND session_id=?`,
+			modelName,
+			tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+			costCents, duration,
+			now, now, id, expectedSessionID)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET model=?,
+		input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+		cost_cents=?, duration_seconds=?, completed_at=?, updated_at=?
+		WHERE id=?`,
+		modelName,
+		tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+		costCents, duration,
+		now, now, id)
+	return err
+}
+
+// UpdatePhaseOutput persists a single phase buffer to its dedicated column
+// during a manually-triggered sub-task run. Called from the phaseTracker the
+// SubTaskRunner installs on the text stream, so this happens at most a few
+// times per run (once per phase transition — typically 2 transitions from
+// understanding → implementation → summary). The stream-side intermediate
+// flush is what makes the live log "this section just finished" event
+// show up promptly in the SubTaskCard; the terminal Finish call later
+// re-writes the same columns via `FinishWithPhases` so the persisted value
+// always equals the tracker's final buffers (this is best-effort).
+//
+// Allowed phase values: "understanding" / "implementation" / "summary".
+// Anything else returns an error and writes nothing — the tracker should
+// never produce an invalid phase, but rejecting it here keeps the contract
+// explicit and prevents arbitrary column names from being interpolated
+// into the SQL. Pass markdown="" to clear a buffer (e.g. on error recovery).
+func (s *SubTaskService) UpdatePhaseOutput(id, phase, markdown string) error {
+	var col string
+	switch phase {
+	case "understanding":
+		col = "phase_understanding"
+	case "implementation":
+		col = "phase_implementation"
+	case "summary":
+		col = "phase_summary"
+	default:
+		return fmt.Errorf("sub_task: invalid phase %q", phase)
+	}
+	sql := fmt.Sprintf("UPDATE sub_tasks SET %s=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+		s.db.Ident(col))
+	_, err := s.db.Exec(sql, markdown, id)
+	return err
+}
+
+// FinishWithPhases is the terminal write for a manually-triggered sub-task
+// that ran the phase tracker. Behaves like finishInternal (same duration /
+// token / cost / artifact / status writes, same session-id-conditional path
+// when expectedSessionID is non-empty) and additionally stamps the four
+// phase columns in one UPDATE so we don't pay the 4-round-trip cost of
+// Finish + UpdatePhaseOutput × 3.
+//
+// phaseEmitted is hard-set to 1 here — the only caller is SubTaskRunner on
+// rows that actually went through the tracker (gated by st.Source ==
+// "manual" || ""), so flipping the switch is correct by construction. Auto
+// orchestrator rows never call this path; their Finish/FinishForSession
+// keep phase_emitted=0 and the three phase_* columns stay empty strings.
+//
+// expectedSessionID follows the FinishForSession contract: pass "" for the
+// unconditional write. The session-conditional branch means a stale
+// post-stop reconcile (where SubTaskRunner already observed status=stopped
+// and is now writing terminal stats) cannot clobber a row that a re-claim
+// has finished under a fresh session.
+func (s *SubTaskService) FinishWithPhases(
+	id, status, artifact string,
+	phases struct {
+		Understanding string
+		Implementation string
+		Summary       string
+	},
+	modelName string,
+	tokens model.SubTaskTokens,
+	costCents int,
+	startTime time.Time,
+	expectedSessionID string,
+) error {
+	now := time.Now()
+	duration := 0
+	if !startTime.IsZero() {
+		duration = int(now.Sub(startTime).Round(time.Second).Seconds())
+		if duration < 0 {
+			duration = 0
+		}
+	}
+	if expectedSessionID != "" {
+		_, err := s.db.Exec(`UPDATE sub_tasks SET status=?, artifact=?, model=?,
+			input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+			cost_cents=?, duration_seconds=?,
+			completed_at=?, updated_at=?,
+			phase_understanding=?, phase_implementation=?, phase_summary=?, phase_emitted=1
+			WHERE id=? AND session_id=?`,
+			status, artifact, modelName,
+			tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+			costCents, duration,
+			now, now,
+			phases.Understanding, phases.Implementation, phases.Summary,
+			id, expectedSessionID)
+		if err == nil {
+			if st, gerr := s.Get(id); gerr == nil && st != nil {
+				s.notifyChanged(st.RequirementID)
+				log.Printf("[sub-task-event] %s: sub_task=%s status=%s notify (phase terminal, session-conditional)", st.RequirementID, id, status)
+			}
+		}
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE sub_tasks SET status=?, artifact=?, model=?,
+		input_tokens=?, output_tokens=?, cache_creation_tokens=?, cache_read_tokens=?,
+		cost_cents=?, duration_seconds=?,
+		completed_at=?, updated_at=?,
+		phase_understanding=?, phase_implementation=?, phase_summary=?, phase_emitted=1
+		WHERE id=?`,
+		status, artifact, modelName,
+		tokens.Input, tokens.Output, tokens.CacheCreation, tokens.CacheRead,
+		costCents, duration,
+		now, now,
+		phases.Understanding, phases.Implementation, phases.Summary,
+		id)
+	if err == nil {
+		if st, gerr := s.Get(id); gerr == nil && st != nil {
+			s.notifyChanged(st.RequirementID)
+			log.Printf("[sub-task-event] %s: sub_task=%s status=%s notify (phase terminal)", st.RequirementID, id, status)
+		}
+	}
+	return err
+}
+
+// RecoverInterrupted reconciles sub-task state with the freshly-booted
+// backend. It runs in two passes so the manual path keeps its "mark error and
+// tell the user to redo" behavior while the auto-orchestrated path gets the
+// restart-safe behavior the new OrchestrationQueue expects:
+//
+//  1. Manual path (batch_id=” OR NULL): pending/running rows become error
+//     with a recovery artifact, exactly like the pre-batch behavior. The
+//     sub-task was driven by an in-memory JobStore goroutine that died with
+//     the backend, so there's nothing to recover — the user must re-trigger.
+//  2. Orchestrated path (batch_id != ”): running rows whose heartbeat
+//     (batch_id_seq_run) is older than 5 minutes are flipped back to
+//     pending. The owning goroutine died with the backend, but the row
+//     itself is intact in the DB; OrchestrationQueue's next tick will
+//     re-claim it via ClaimNextPending. Rows with a fresh heartbeat (the
+//     queue tick re-claimed them between restart and this call) are left
+//     alone so we don't double-dispatch.
+//
+// pending rows under a batch_id are NOT touched — they're the unclaimed
+// queue for OrchestrationQueue and remain pending for the next tick to pick
+// up.
+//
+// Returns the total number of rows the two passes affected. main.go logs
+// this so an ops dashboard can spot "many orchestrations interrupted at
+// boot" patterns.
+func (s *SubTaskService) RecoverInterrupted() (int64, error) {
+	now := time.Now()
+
+	// Pass 1: manual sub-tasks — preserve the old mark-error behavior, BUT
+	// never overwrite an artifact the row already carries. The previous
+	// behavior unconditionally set artifact="❌ 服务在子任务执行期间重启…"
+	// which clobbered any partial report a previous MarkStopped / Finish
+	// had already persisted. The new CASE keeps existing content intact
+	// (e.g. a Stopped row carries the "⏹ 用户中止" banner) and only
+	// stamps the recovery message when the column is still empty.
+	//
+	// Note: stopped rows don't match the WHERE clause (status IN
+	// running/pending), so a stopped row stays stopped — the user pressed
+	// Stop on purpose, that's not a backend-restart signal.
+	//
+	// Child rows (parent_subtask_id != '') are intentionally excluded:
+	// a Redo / Continue / Adjust child that errored on backend crash should
+	// be explicitly retried by the user against its parent (via Redo /
+	// Continue on the parent card), NOT silently auto-recovered here —
+	// otherwise the tree's history semantics get muddled (the parent
+	// would no longer be the visible source of truth for "what failed").
+	res, err := s.db.Exec(`UPDATE sub_tasks
+		SET status=?, artifact=CASE WHEN artifact != '' THEN artifact ELSE ? END,
+		    completed_at=?, updated_at=?
+		WHERE status IN (?, ?)
+		  AND (batch_id = '' OR batch_id IS NULL)
+		  AND (parent_subtask_id = '' OR parent_subtask_id IS NULL)`,
+		model.SubTaskStatusError,
+		"❌ 服务在子任务执行期间重启，任务中断。请通过「重新拆分」或手动启动重新执行。",
+		now, now,
+		model.SubTaskStatusRunning, model.SubTaskStatusPending)
+	if err != nil {
+		return 0, fmt.Errorf("recover manual sub_tasks: %w", err)
+	}
+	manualAffected, _ := res.RowsAffected()
+
+	// Pass 2: orchestrated sub-tasks — flip stale running rows back to
+	// pending so OrchestrationQueue re-dispatches them. cutoff is bound in
+	// UTC to match every writer of batch_id_seq_run (ClaimNextPending /
+	// MarkHeartbeat) as well as rows a pre-fix build stamped with SQL
+	// CURRENT_TIMESTAMP; on SQLite this comparison is textual, so a
+	// disagreeing zone rendering stops it ordering by instant — see
+	// ClaimNextPending's docstring for the production failure that caused.
+	cutoff := now.Add(-5 * time.Minute).UTC()
+	res2, err := s.db.Exec(`UPDATE sub_tasks
+		SET status=?, batch_id_seq_run=NULL, updated_at=?
+		WHERE status=?
+		  AND batch_id != '' AND batch_id IS NOT NULL
+		  AND batch_id_seq_run IS NOT NULL
+		  AND batch_id_seq_run < ?`,
+		model.SubTaskStatusPending, now,
+		model.SubTaskStatusRunning, cutoff)
+	if err != nil {
+		return manualAffected, fmt.Errorf("recover orchestrated sub_tasks: %w", err)
+	}
+	orchestratedAffected, _ := res2.RowsAffected()
+	return manualAffected + orchestratedAffected, nil
+}
+
+// RecoverStaleRunningInBatch flips 'running' rows of a single batch whose
+// heartbeat (batch_id_seq_run) is older than staleAfter back to 'pending'
+// so the live OrchestrationQueue tick can re-claim them. It is the per-tick
+// companion to RecoverInterrupted's orchestrated pass: same SQL shape, but
+// (a) scoped to one batch_id and (b) parameterized on the cutoff so callers
+// can use a tighter threshold than the boot-time 5-minute default.
+//
+// The cutoff is bound as a Go time.Time (NOT computed in SQL via
+// NOW() - INTERVAL '...') to stay portable across SQLite/MySQL/Postgres —
+// SQLite has no INTERVAL keyword and would reject the literal form. The
+// heartbeat column is nullable, so the IS NOT NULL guard is required to
+// skip rows that were just claimed (ClaimNextPending stamps it, but any
+// future schema tweak that drops the stamp shouldn't widen the match).
+//
+// staleAfter MUST be strictly greater than the 5s heartbeat interval
+// (orchestrator's MarkHeartbeat tick), otherwise a live goroutine would
+// race its own heartbeat and the next ClaimNextPending would re-claim the
+// same (batch_id, batch_seq) row — spawning a second concurrent claude
+// CLI for the same sub-task. The queue's own config defaults to 2 minutes
+// for that reason; if you call this from elsewhere, pick a value ≥ 30s.
+//
+// Idempotent: rows that are already 'pending'/'done'/'error' are not
+// touched, so this is safe to invoke on every tick. Returns the IDs and
+// metadata of the rows flipped so the caller can log a self-heal line
+// per row (child_id / session_id / last-heartbeat age / job_id) — these
+// four fields are the diagnostic breadcrumb that distinguishes a true
+// crashed-child recover from a false-positive that killed a still-live
+// goroutine (req_650ea321dcab5195 was this kind of false positive).
+//
+// Concurrency note: we deliberately do NOT wrap the SELECT + UPDATE in a
+// single transaction. The DB layer's *db.Tx wrapper exposes only Exec /
+// QueryRow (not Query), so the SELECT path has to go through the
+// connection pool — which would land on a different connection than the
+// UPDATE's tx, defeating the FOR UPDATE we wanted. SQLite's single-writer
+// (MaxOpenConns=1) model already serializes the pair; MySQL/Postgres
+// accept the eventual-consistency window because (a) MarkHeartbeat is
+// session-id-conditional so a live goroutine's write after our SELECT but
+// before our UPDATE simply keeps the row alive for the next tick, and
+// (b) the per-row FinishForSession guard ensures even a stolen reclaim
+// cannot double-finish the row.
+type RecoveredStaleRow struct {
+	ID           string
+	SessionID    string
+	JobID        string
+	HeartbeatAge time.Duration
+}
+
+func (s *SubTaskService) RecoverStaleRunningInBatch(batchID string, staleAfter time.Duration) ([]RecoveredStaleRow, error) {
+	if batchID == "" {
+		return nil, errors.New("batch_id is required")
+	}
+	if staleAfter <= 0 {
+		return nil, errors.New("staleAfter must be positive")
+	}
+	now := time.Now()
+	// UTC to match every writer of batch_id_seq_run — on SQLite this is a
+	// text comparison, so the zone rendering has to agree or the predicate
+	// stops ordering by instant (see ClaimNextPending's docstring).
+	cutoff := now.Add(-staleAfter).UTC()
+	rows, err := s.db.Query(`SELECT id, COALESCE(session_id,''), COALESCE(job_id,''), batch_id_seq_run
+		FROM sub_tasks
+		WHERE batch_id=? AND status=?
+		  AND batch_id_seq_run IS NOT NULL
+		  AND batch_id_seq_run < ?`,
+		batchID, model.SubTaskStatusRunning, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("recover stale running in batch %s: select: %w", batchID, err)
+	}
+	var affected []RecoveredStaleRow
+	for rows.Next() {
+		var (
+			id, sid, jid string
+			heartbeat    sql.NullTime
+		)
+		if scanErr := rows.Scan(&id, &sid, &jid, &heartbeat); scanErr != nil {
+			rows.Close()
+			return nil, fmt.Errorf("recover stale running in batch %s: scan: %w", batchID, scanErr)
+		}
+		age := time.Duration(0)
+		if heartbeat.Valid {
+			age = now.Sub(heartbeat.Time)
+			if age < 0 {
+				age = 0
+			}
+		}
+		affected = append(affected, RecoveredStaleRow{
+			ID:           id,
+			SessionID:    sid,
+			JobID:        jid,
+			HeartbeatAge: age,
+		})
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return nil, fmt.Errorf("recover stale running in batch %s: rows: %w", batchID, rerr)
+	}
+	rows.Close()
+	if len(affected) == 0 {
+		return nil, nil
+	}
+	// Flip each candidate by its own id, carrying the session id we observed
+	// in the SELECT as an extra guard. Re-running the batch-wide predicate
+	// here instead would decide the flip on a second, independent evaluation:
+	// rows that went stale between our SELECT and UPDATE would be flipped
+	// without appearing in `affected`, and the old positional truncation
+	// (`affected = affected[:n]`) then attributed the flips to whichever
+	// candidates happened to sort first — so the per-row child_id /
+	// session_id / heartbeat_age breadcrumb could name a row that was never
+	// touched. Since that breadcrumb is the only evidence available when
+	// diagnosing a false-positive self-heal, it has to be exact.
+	//
+	// The session_id condition also closes the race the batch-wide UPDATE
+	// could lose: if a re-claim overwrote session_id after our SELECT, this
+	// row now belongs to a different owner and must not be flipped.
+	flipped := make([]RecoveredStaleRow, 0, len(affected))
+	var raced int
+	for _, r := range affected {
+		res, uerr := s.db.Exec(`UPDATE sub_tasks
+			SET status=?, batch_id_seq_run=NULL, job_id='', updated_at=?
+			WHERE id=? AND status=?
+			  AND COALESCE(session_id,'')=?
+			  AND batch_id_seq_run IS NOT NULL
+			  AND batch_id_seq_run < ?`,
+			model.SubTaskStatusPending, now,
+			r.ID, model.SubTaskStatusRunning, r.SessionID, cutoff)
+		if uerr != nil {
+			return flipped, fmt.Errorf("recover stale running in batch %s: update %s: %w", batchID, r.ID, uerr)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			flipped = append(flipped, r)
+		} else {
+			raced++
+		}
+	}
+	// A 0-row update means a concurrent MarkHeartbeat refreshed the heartbeat
+	// past the cutoff, or a re-claim changed status / session_id, between our
+	// SELECT and this UPDATE. Either way the row is live and stays running.
+	if raced > 0 {
+		log.Printf("[orch] self-heal %s: %d row(s) flipped, %d raced past cutoff (likely live heartbeat landed mid-recover)",
+			batchID, len(flipped), raced)
+	}
+	if len(flipped) == 0 {
+		return nil, nil
+	}
+	return flipped, nil
+}
+
+// scanSubTask is a shared row→struct mapper. Pulled out so List / Get can
+// share the column order without each method carrying its own Scan list.
+// The SELECT must end with `source, agent_server_id, <server name>,
+// session_mode, retry_count` — the server name being a correlated subquery /
+// join resolving agent_servers.name.
+func scanSubTask(rows *sql.Rows) (*model.SubTask, error) {
+	var st model.SubTask
+	var completedAt sql.NullTime
+	var startedAt sql.NullTime
+	var heartbeat sql.NullTime
+	var agentServerID sql.NullString
+	if err := rows.Scan(
+		&st.ID, &st.RequirementID, &st.ParentSubtaskID, &st.Title, &st.Prompt, &st.Status,
+		&st.SessionID, &st.SourceSessionID, &st.JobID, &st.Artifact, &st.Model, &st.ClaudeConfigID,
+		&st.InputTokens, &st.OutputTokens, &st.CacheCreationTokens, &st.CacheReadTokens,
+		&st.CostCents, &st.DurationSeconds,
+		&st.CreatedAt, &st.UpdatedAt, &completedAt, &startedAt,
+		&st.BatchID, &st.BatchSeq, &heartbeat,
+		&st.Source,
+		&agentServerID, &st.AgentServerName,
+		&st.SessionMode, &st.RetryCount,
+		&st.ReportMode,
+		&st.PhaseUnderstanding, &st.PhaseImplementation, &st.PhaseSummary, &st.PhaseEmitted,
+	); err != nil {
+		return nil, err
+	}
+	// NULL agent_server_id = a legacy row (pre-column); the runner falls back
+	// to the parent requirement's environment. A non-NULL empty string = the
+	// user explicitly chose 本地 and must NOT fall back.
+	st.AgentServerID = agentServerID.String
+	st.AgentServerIDSet = agentServerID.Valid
+	if heartbeat.Valid {
+		t := heartbeat.Time
+		st.BatchIDSeqRun = &t
+	}
+	if completedAt.Valid {
+		t := completedAt.Time
+		st.CompletedAt = &t
+	}
+	// started_at is nullable: NULL on legacy rows (running before the column
+	// shipped) and on rows that have never left 'pending'. Frontend falls back
+	// to created_at when this is nil so pre-upgrade cards render identically.
+	if startedAt.Valid {
+		t := startedAt.Time
+		st.StartedAt = &t
+	}
+	return &st, nil
+}
+
+// capTitle hard-caps a title at max runes. Byte-slicing here would split a
+// multi-byte rune and hand PostgreSQL an invalid UTF-8 sequence
+// (SQLSTATE 22021) when the result is INSERTed — CJK titles hit this
+// immediately when the rune boundary doesn't fall on the byte boundary.
+// Inputs are presumed already-valid UTF-8 (the DB round-trips would have
+// rejected invalid bytes at write time).
+func capTitle(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+// truncateForTitle renders a single-line title preview from prompt. Replaces
+// newlines / tabs with spaces so the card header never wraps mid-token, and
+// appends an ellipsis when the input was longer than max chars so the user
+// can tell the title is a preview. ASCII-only ellipsis to avoid any
+// multi-byte confusion in cards.
+func truncateForTitle(prompt string, max int) string {
+	cleaned := make([]rune, 0, len(prompt))
+	for _, r := range prompt {
+		if r == '\n' || r == '\r' || r == '\t' {
+			cleaned = append(cleaned, ' ')
+			continue
+		}
+		cleaned = append(cleaned, r)
+	}
+	if len(cleaned) <= max {
+		return string(cleaned)
+	}
+	return string(cleaned[:max]) + "..."
+}

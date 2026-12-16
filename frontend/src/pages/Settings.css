@@ -1,0 +1,438 @@
+.settings-page {
+  width: 100%;
+  /* Padding provided by `.app-main` in Layout.css — duplicate padding
+     here doubled the inner gutter on desktop. */
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border);
+  margin-bottom: 24px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.settings-tabs::-webkit-scrollbar { display: none; }
+
+@media (max-width: 768px) {
+  .settings-page { padding: 16px; }
+
+  .settings-tab {
+    flex-shrink: 0;
+    padding: 8px 12px;
+    font-size: 13px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .role-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Form actions stack on phones via the `.stack-mobile` utility (index.css). */
+
+  /* Permission checkboxes: arrange two-per-row on phones instead of cramming
+     everything into a 1-column stack (which would scroll forever). */
+  .checkbox-grid {
+    gap: 10px 16px;
+  }
+  .checkbox-row { font-size: 14px; min-height: 32px; }
+
+  .role-card-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .role-card-actions > * { min-height: 36px; }
+
+  .settings-section { padding: 16px; }
+}
+
+.settings-tab {
+  padding: 8px 16px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+  transition: color 0.15s;
+}
+
+.settings-tab:hover {
+  color: var(--color-text);
+}
+
+.settings-tab.active {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+  font-weight: 600;
+}
+
+.settings-content {
+  min-height: 200px;
+}
+
+.settings-section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 24px;
+}
+
+.settings-section-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0 0 4px 0;
+}
+
+.settings-section-desc {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.settings-empty {
+  padding: 32px 0;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 14px;
+}
+
+.platform-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  letter-spacing: 0.3px;
+}
+
+.btn-link {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.btn-secondary {
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.form-hint {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 4px;
+}
+
+/* Shared by SettingsTokens + SettingsAgentServers — keeps the AES-256-GCM
+   notice visually consistent across settings pages. */
+.settings-section .security-banner {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--color-text);
+  margin-bottom: 16px;
+  line-height: 1.5;
+}
+
+.settings-section .security-banner code {
+  background: var(--color-hover);
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+}
+
+/* GPG badge in the token list — visual flag for which rows sign commits. */
+.gpg-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  letter-spacing: 0.02;
+}
+.gpg-badge--pending {
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--color-text-muted);
+}
+
+/* Mono font + min height for the GPG private-key textarea so the armored
+   block stays readable without wrapping mid-line. */
+.gpg-key-input {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  white-space: pre;
+  min-height: 140px;
+}
+
+/* Inline "hint" span next to a label, matching the keep-hint style used
+   by SettingsAgentServers (e.g. "(leave blank to keep)"). */
+.modal-field .hint {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-weight: normal;
+}
+
+/* Inline checkbox + label, no separate row of its own. */
+.modal-field .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.modal-field .checkbox-label input[type="checkbox"] {
+  margin: 0;
+}
+
+.form-group {
+  margin-bottom: 18px;
+}
+
+.form-group label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--color-text-secondary);
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.btn-danger-link {
+  color: var(--color-error);
+}
+
+.btn-danger-link:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
+.btn-danger-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0 0 20px 0;
+  color: var(--color-text);
+}
+
+/* `.modal-title` was the old custom class for modal headings — the
+   canonical `.modal-box h3` rule in index.css replaces it, so all the
+   settings sub-page modals now drop the wrapper class. */
+
+/* ---- RBAC: user / role management pages ---- */
+.admin-badge,
+.builtin-badge {
+  display: inline-block;
+  font-size: 11px;
+  color: #fff;
+  background: var(--color-primary);
+  padding: 1px 7px;
+  border-radius: 10px;
+  margin-left: 6px;
+}
+.builtin-badge { background: var(--color-text-muted); }
+.disabled-badge {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--color-error);
+  background: rgba(239, 68, 68, 0.1);
+  padding: 1px 7px;
+  border-radius: 10px;
+  margin-left: 6px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.checkbox-row input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
+.checkbox-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-top: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+.role-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.role-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.role-name { font-weight: 600; color: var(--color-text); }
+.role-key { display: block; font-size: 12px; color: var(--color-text-muted); margin-top: 2px; }
+.role-card-actions { display: flex; gap: 12px; white-space: nowrap; }
+.role-desc { margin: 0; font-size: 13px; color: var(--color-text-secondary); }
+.role-perms { display: flex; flex-wrap: wrap; gap: 6px; }
+.perm-chip {
+  font-size: 12px;
+  color: var(--color-primary);
+  background: var(--color-active);
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+.role-meta { font-size: 12px; color: var(--color-text-muted); margin-top: 4px; }
+
+.perm-module { margin-bottom: 12px; }
+.perm-module-title { font-size: 13px; font-weight: 600; color: var(--color-text-secondary); margin-bottom: 4px; }
+.perm-key-hint { display: block; font-size: 11px; color: var(--color-text-muted); }
+
+/* === SettingsTokens row polish (req_2dc8082fca31763f) === */
+
+/* Left rail — anchored by platform brand color */
+.token-rail-cell { width: 12px; padding-right: 0; }
+.token-row-rail {
+  display: inline-block;
+  width: 4px;
+  height: 24px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+.token-row-rail--github    { background: #181717; }
+.token-row-rail--gitlab    { background: #FC6D26; }
+.token-row-rail--gitea     { background: #21B071; }
+.token-row-rail--bitbucket { background: #2684FF; }
+
+/* Row pulse on successful test */
+@keyframes token-row-pulse {
+  0%   { background-color: transparent; box-shadow: inset 4px 0 0 transparent; }
+  35%  { background-color: var(--color-success-soft); box-shadow: inset 4px 0 0 var(--color-success); }
+  100% { background-color: transparent; box-shadow: inset 4px 0 0 transparent; }
+}
+.token-row--pulse { animation: token-row-pulse 360ms ease-out; }
+.token-row--testing { background-color: var(--color-hover); }
+
+/* Action group */
+.token-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.token-row-actions .btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.token-row-actions svg { width: 14px; height: 14px; }
+
+/* Spinning refresh icon while verifying */
+.token-icon-spin { animation: token-icon-rotate 1s linear infinite; }
+@keyframes token-icon-rotate { to { transform: rotate(360deg); } }
+
+/* Test result — success pill */
+.token-test-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--color-success-soft);
+  color: var(--color-success-deep);
+  font-size: 11px;
+  font-weight: 600;
+}
+.token-test-pill svg { width: 12px; height: 12px; }
+
+/* Test result — failure banner */
+.token-test-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-error);
+  border-radius: 6px;
+  background: var(--color-error-soft);
+  color: var(--color-error-deep);
+  font-size: 12px;
+}
+.token-test-banner-retry {
+  color: var(--color-error-deep);
+  text-decoration: underline;
+}
+
+/* Inline delete confirmation */
+.token-delete-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--color-error-soft);
+  font-size: 12px;
+  color: var(--color-error-deep);
+}
+.token-delete-confirm .btn-link { color: inherit; }
+
+/* Mobile (<768px): rail becomes top horizontal bar in card layout */
+@media (max-width: 768px) {
+  .token-row-rail {
+    display: block;
+    width: 100%;
+    height: 3px;
+    border-radius: 0;
+    margin-bottom: 4px;
+  }
+  .token-rail-cell {
+    display: block;
+    width: 100%;
+    padding: 0;
+  }
+}

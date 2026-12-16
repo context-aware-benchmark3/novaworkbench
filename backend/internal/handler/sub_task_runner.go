@@ -1,0 +1,1621 @@
+package handler
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/novaworkbench/backend/internal/llm"
+	"github.com/novaworkbench/backend/internal/model"
+	"github.com/novaworkbench/backend/internal/service"
+	"github.com/novaworkbench/backend/internal/store"
+	"github.com/novaworkbench/backend/internal/util"
+)
+
+// DefaultSubTaskConcurrency caps how many claude CLI subprocesses the
+// SubTaskRunner can have alive at once. Without this cap, a user clicking
+// "追加子任务" repeatedly (or the auto-orchestrator fan-out path) can spawn
+// many parallel Node.js children; on macOS this approaches the jetsam
+// threshold and on Linux it triggers the OOM killer — both manifest as an
+// unexpected SIGKILL on the parent nova process with no recoverable signal
+// handler (see plan-ancient-snail.md for the root-cause analysis). Tunable
+// via NOVA_SUBTASK_CONCURRENCY at construction time.
+const DefaultSubTaskConcurrency = 4
+
+// phaseTracker recognizes `<<<UNDERSTANDING>>>` / `<<<IMPLEMENTATION>>>` /
+// `<<<SUMMARY>>>` sentinels in the assistant text stream and buckets the
+// output into three Markdown buffers that SubTaskRunner.Run persists to
+// sub_tasks.phase_understanding / phase_implementation / phase_summary at
+// finish time. Only enabled for manual sub-tasks (source='manual' or ''):
+// auto-orchestrated children stay on the legacy single-artifact path.
+//
+// The tracker is best-effort: missing or out-of-order markers never error out
+// the run. The summaryGuard rejects an unusually early `<<<SUMMARY>>>` marker
+// (before summaryGuardMinBytes of IMPLEMENTATION text), which protects
+// against a prompt body that itself embeds a sentinel — the literal
+// `<<<SUMMARY>>>` then stays in the implementation buffer where it can be
+// debugged, and the run progresses normally. R2 / R9 from the design doc.
+type phaseTracker struct {
+	active       string // "" | "understanding" | "implementation" | "summary"
+	emitEmitted  bool // whether at least one sentinel was ever matched
+	understanding string
+	implementation string
+	summary       string
+	// implementationBytes counts bytes fed into the IMPLEMENTATION buffer; used
+	// for the R9 summaryGuard threshold. Reset only on UNKNOWN→UNDERSTANDING
+	// transition so a "revisit implementation" loop still counts the new text.
+	implementationBytes int
+}
+
+// phaseTrackerSummaryGuardMinBytes is the minimum IMPLEMENTATION buffer
+// length (in bytes) that must accumulate before a SUMMARY sentinel is
+// accepted. Tunable; 200 bytes is well under "completed one real edit" so
+// the guard only catches the prompt-injection edge case where the user body
+// happens to contain the literal `<<<SUMMARY>>>`.
+const phaseTrackerSummaryGuardMinBytes = 200
+
+// defaultSubTaskToolResultMaxBytes is the truncation ceiling for tool_result
+// blocks surfaced as `tool_result` log lines in the SubTaskRunner's Claude
+// stream. 4096 is large enough to surface the body of a typical Read of a
+// source file or a `go build` summary line, while still small enough to keep
+// the JobStore ring buffer from bloating on verbose `npm install` output.
+const defaultSubTaskToolResultMaxBytes = 4096
+
+// phaseInstructionsBlock is the per-prompt block that asks Claude to emit the
+// three sentinels in order. Inserted between the `## 子任务 / ## 继续执行 /
+// ## 追加调整` header and the "你是执行者…" line so the order of prompts
+// stays: title block → role context (built upstream) → 三段标题 instruction →
+// 执行指令契约 → git commit convention. The block is unconditional on the
+// prompt string; the runner's phaseEnabled gate decides whether the
+// tracker actually consumes the markers. Keeping the same string for every
+// manual run ensures Claude's behavior is consistent and easy to debug.
+const phaseInstructionsBlock = `
+
+## 执行阶段
+
+请按下列顺序用三个围栏块输出三段内容，每段以 <<<NAME>>> 开始（<<<END>>> 可选）：
+
+- <<<UNDERSTANDING>>>  任务目标、关键约束、拟定实施步骤
+- <<<IMPLEMENTATION>>>  实施过程叙述（工具调用结果不在这里展示）
+- <<<SUMMARY>>>         改了哪些文件、遗留风险、下一步建议
+
+三个围栏块必须按顺序完整输出，不可省略。围栏块外的工具调用视为实施阶段。
+`
+
+// phaseEnabledForSource gates the per-row tracker. Only the manual path is
+// enabled; auto-orchestrated children (source='auto') and push/PR sub-tasks
+// (source='push_pr') keep the legacy single-artifact behavior. The empty-
+// string case covers StartSubTask's historical rows where the schema
+// DEFAULT never fired because the INSERT wrote "" explicitly.
+func phaseEnabledForSource(source string) bool {
+	return source == model.SubTaskSourceManual || source == ""
+}
+
+// extractPRURL scans Claude's free-text finalResult line-by-line and returns
+// the first trimmed line beginning with `http://` or `https://`. Returns ""
+// when no such line exists.
+//
+// IMPORTANT: this is intentionally stricter than push_pr_shell.go's
+// extractURL — that helper falls back to the full trimmed stdout when no
+// URL line is found (because gh/glab/tea always print *something* usable),
+// whereas Claude's assistant text frequently contains prose with no URL at
+// all, and a full-text fallback would surface arbitrary prose as a "PR link".
+// Caller MUST gate this on SubTaskSourcePushPR (push_pr sub-tasks are
+// prompt-scoped to git push + gh/glab/tea pr create, so any URL in the
+// assistant text is overwhelmingly the PR/MR URL).
+func extractPRURL(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
+			return line
+		}
+	}
+	return ""
+}
+
+// appendPRLineToBody returns body with a trailing "**PR**: <url>" line
+// appended (separated by a blank line) — but only when:
+//   - url is non-empty
+//   - body does NOT already contain url (Claude may already have written
+//     the URL inline; skipping avoids duplication)
+//
+// Exposed as a free function so the contract is unit-testable without
+// standing up the full SubTaskRunner / DB stack.
+func appendPRLineToBody(body, url string) string {
+	if url == "" {
+		return body
+	}
+	if strings.Contains(body, url) {
+		return body
+	}
+	return body + "\n\n**PR**: " + url
+}
+
+// feed a single text delta into the tracker. The callback hooks let the
+// caller react to phase transitions synchronously — flushing the just-
+// closed buffer to DB and pushing the matching SSE event to the job — without
+// the tracker needing to know about either. Both callbacks may be nil during
+// tests.
+//
+// OnFlush(prevPhase, markdown) fires once when the tracker transitions AWAY
+// from a phase whose buffer has content. The summary phase uses an empty
+// onFlush because the buffers are already persisted by FinishWithPhases;
+// the same empty onFlush is what keeps understanding/implementation flushes
+// happening in lockstep with the live SSE marker the user sees.
+//
+// OnPhase(newPhase) fires on every transition INTO a new phase, including
+// the first marker, so the caller can push a "🧠 任务理解…" / "🔨 实施…" /
+// "📋 小结…" header line that the SubTaskPanel uses to flip its
+// activePhase spinner.
+//
+// Markers are matched case-insensitively (the design docs write them in
+// uppercase but allow lower) and tolerate surrounding whitespace + a
+// leading newline. A marker can be split across two consecutive deltas: the
+// tracker keeps a small tail buffer for that case (see matchSentinel). The
+// end marker `<<<END>>>` is optional and not actively parsed; the phase
+// buffer naturally ends when the next sentinel opens the next phase.
+func (p *phaseTracker) feed(delta string, onFlush func(prevPhase, markdown string), onPhase func(newPhase string)) {
+	if delta == "" {
+		return
+	}
+	for _, raw := range splitOnSentinels(delta) {
+		matched := phaseSentinelKey(raw)
+		switch matched {
+		case "":
+			// Plain text chunk — append to the current phase buffer.
+			switch p.active {
+			case "":
+				// No marker has fired yet. Best-effort R-9-style fallback
+				// documented in the design doc: dump any pre-marker text
+				// into IMPLEMENTATION so a model that forgets the sentinels
+				// entirely still keeps its content visible in the
+				// implementation section (rather than the user staring at
+				// an empty implementation card).
+				p.implementation += raw
+				p.implementationBytes += len(raw)
+			case "understanding":
+				p.understanding += raw
+			case "implementation":
+				p.implementation += raw
+				p.implementationBytes += len(raw)
+			case "summary":
+				p.summary += raw
+			}
+		default:
+			// Saw a phase marker. summaryGuard short-circuits SUMMARY if
+			// the implementation buffer is suspiciously short — see R9.
+			if matched == "summary" && p.implementationBytes < phaseTrackerSummaryGuardMinBytes {
+				// Treat the matched sentinel as plain text so the literal
+				// `<<<SUMMARY>>>` shows up in the buffer where the user can
+				// see it; don't transition.
+				switch p.active {
+				case "":
+					p.implementation += raw
+					p.implementationBytes += len(raw)
+				case "understanding":
+					p.understanding += raw
+				case "implementation":
+					p.implementation += raw
+					p.implementationBytes += len(raw)
+				case "summary":
+					p.summary += raw
+				}
+				continue
+			}
+			// Flush the previous phase if it has content.
+			prev := p.active
+			if prev != "" {
+				switch prev {
+				case "understanding":
+					if onFlush != nil {
+						onFlush("understanding", p.understanding)
+					}
+				case "implementation":
+					if onFlush != nil {
+						onFlush("implementation", p.implementation)
+					}
+				case "summary":
+					if onFlush != nil {
+						onFlush("summary", p.summary)
+					}
+				}
+			}
+			p.active = matched
+			p.emitEmitted = true
+			if onPhase != nil {
+				onPhase(matched)
+			}
+		}
+	}
+}
+
+// flushBuffers returns a copy of the three buffers (caller may persist).
+// emitted reports whether any sentinel was ever matched (so the caller can
+// set phase_emitted=1 even when the buffers are all empty — a model that
+// emitted markers but no real text is still a "phase path" run).
+func (p *phaseTracker) flushBuffers() (understanding, implementation, summary string, emitted bool) {
+	return p.understanding, p.implementation, p.summary, p.emitEmitted
+}
+
+// phaseSentinelKey returns "understanding" / "implementation" / "summary"
+// when raw matches the corresponding `<<<NAME>>>` sentinel (case-insensitive,
+// allowing a trailing newline). Returns "" for plain text. Splitting on
+// markers is done by splitOnSentinels first, so this function only ever
+// sees clean chunks that START with a sentinel — it doesn't have to hunt
+// for substrings.
+func phaseSentinelKey(raw string) string {
+	trim := strings.TrimSpace(raw)
+	low := strings.ToLower(trim)
+	switch low {
+	case "<<<understanding>>>":
+		return "understanding"
+	case "<<<implementation>>>":
+		return "implementation"
+	case "<<<summary>>>":
+		return "summary"
+	}
+	return ""
+}
+
+// splitOnSentinels walks delta looking for `<<<NAME>>>` markers and splits
+// the text around them. The returned chunks are either plain text (no
+// marker) or a clean sentinel line. Markers are detected case-insensitively
+// and must be preceded by whitespace or the start of the string (so the
+// literal `<<<SUMMARY>>>` written by a user body doesn't accidentally
+// trigger inside a run of text — it must be on its own line / segment).
+//
+// The implementation is intentionally regex-free: stream-json text deltas
+// can be many per turn and a per-delta regex would be wasted overhead. We
+// just look for the byte sequence `<<<` and probe forward for a known
+// sentinel name. The performance cost is one byte-walk per delta.
+func splitOnSentinels(delta string) []string {
+	const open = "<<<"
+	var chunks []string
+	rest := delta
+	for {
+		idx := strings.Index(rest, open)
+		if idx < 0 {
+			if rest != "" {
+				chunks = append(chunks, rest)
+			}
+			return chunks
+		}
+		// The character before `<<<` must be a newline or the start of the
+		// buffer; otherwise it's an embedded literal (e.g. user body) and we
+		// keep it as plain text.
+		if idx > 0 && rest[idx-1] != '\n' && rest[idx-1] != ' ' && rest[idx-1] != '\t' {
+			chunks = append(chunks, rest[:idx+len(open)])
+			rest = rest[idx+len(open):]
+			continue
+		}
+		// Emit the prefix as a plain text chunk (only if non-empty).
+		if idx > 0 {
+			chunks = append(chunks, rest[:idx])
+		}
+		// Probe the candidate name between `<<<` and the next `>>>`.
+		closeIdx := strings.Index(rest[idx+len(open):], ">>>")
+		if closeIdx < 0 {
+			// No closing `>>>` — treat the rest of the buffer as plain
+			// text so we don't drop it. The next delta may complete the
+			// marker (the stream-json layer chunks per text_delta, and the
+			// split point can fall mid-marker).
+			chunks = append(chunks, rest[idx:])
+			return chunks
+		}
+		name := rest[idx+len(open) : idx+len(open)+closeIdx]
+		low := strings.ToLower(strings.TrimSpace(name))
+		switch low {
+		case "understanding", "implementation", "summary":
+			// Look for the newline that closes the marker line (so a
+			// hypothetical `<<<SUMMARY>>>foo` doesn't match).
+			end := idx + len(open) + closeIdx + 3
+			if end < len(rest) && rest[end] != '\n' && rest[end] != ' ' && rest[end] != '\t' {
+				// Suffix junk — keep as plain text.
+				chunks = append(chunks, rest[:idx])
+				rest = rest[idx:]
+				continue
+			}
+			chunks = append(chunks, rest[idx:end])
+			rest = rest[end:]
+		default:
+			// Some other `<<<...>>>` shape — treat as plain.
+			chunks = append(chunks, rest[:idx+len(open)])
+			rest = rest[idx+len(open):]
+		}
+	}
+}
+
+// phaseSectionEvent / phaseEvent are LogLine shapes the SubTaskPanel uses
+// to identify which section is filling live. They live as constants so the
+// frontend (which mirrors them in components/SubTaskPanel.tsx) and the
+// backend agree on the magic strings.
+const (
+	logTypePhaseSection = "phase_section"
+)
+
+// phaseLabelFor returns the SSE label string the SubTaskPanel matches against
+// to flip its activePhase spinner. Emoji prefixes are the discriminator;
+// SubTaskPanel parses the FIRST byte-prefix to decide which card is active.
+// Keep these in lockstep with components/SubTaskPanel.tsx's emoji map.
+func phaseLabelFor(phase string) string {
+	switch phase {
+	case "understanding":
+		return "🧠 任务理解"
+	case "implementation":
+		return "🔨 实施"
+	case "summary":
+		return "📋 小结"
+	}
+	return ""
+}
+
+// SubTaskRunner is the shared sub-task executor. It holds the dependencies
+// required to spawn a child claude CLI subprocess for a sub_tasks row and
+// persist the terminal artifact. Both WizardHandler (manual sub-tasks / auto-
+// orchestrated children) and MergeHandler (push + PR sub-task) inject this so
+// the runtime semantics stay in one place: any caller creating a
+// sub-task row can launch it via Run without re-implementing the goroutine.
+//
+// Lifecycle (the same as the original WizardHandler.runSubTask):
+//  1. Caller inserts a pending sub_tasks row + pre-mints a session id + creates
+//     a JobStore job (see NewPendingSubTask for a one-shot helper that does all
+//     three). The row's source_session_id must already be set so Run can fork
+//     the right parent session.
+//  2. Call Run in a goroutine. Run does MarkRunning, spawns the claude CLI
+//     with full tool use (executor role persona), parses stream-json events
+//     into the job, and on completion writes the Markdown artifact + token
+//     usage + cost into sub_tasks.artifact / token columns and finishes the
+//     job.
+//
+// The model is resolved as: explicit modelOverride > developer role's
+// configured model. Pass "" through modelOverride to fall back to the role's
+// configured model (which itself may be empty → CLI default).
+type SubTaskRunner struct {
+	projectSvc *service.ProjectService
+	subTaskSvc *service.SubTaskService
+	// reqSvc bumps the parent requirement's updated_at on terminal sub-task
+	// transitions (done/error/stopped) so the "last active time" reflects
+	// every visible activity, not just status changes.
+	reqSvc    *service.RequirementService
+	jobs      *store.JobStore
+	llm       *llm.Gateway
+	roleSvc   *service.RoleService
+	jobLogSvc *service.JobLogService
+	claudeCfg *service.ClaudeConfigService
+	usageSvc  usageRecorder
+	// remoteCoding is set by the wizard handler at construction time so the
+	// runner can dispatch children to the requirement's Agent server without
+	// importing wizard.go (which would create a circular dep). Nil keeps every
+	// child local; a non-nil value is required to honor dev_source="agent".
+	remoteCoding func(*remoteCodingInput) claudeStreamOutcome
+	skillSvc     *service.SkillService
+	// platformSvc resolves the platform token bound to the requirement's project
+	// so Run can inject HTTPS git credentials + committer identity into the
+	// locally-spawned claude subprocess (see gitCredentialEnv). Nil keeps every
+	// child on ambient credentials — preserved behaviour for handlers that
+	// don't construct one with this field wired.
+	platformSvc *service.PlatformTokenService
+	// agentSvrSvc resolves the Agent server a requirement was developed on.
+	// When the parent requirement carries an agent_server_id, Run dispatches
+	// the child to that server instead of spawning a local CLI — the child's
+	// working tree lives on the agent host, so a local run would edit a stale
+	// (or missing) checkout. Nil keeps every child local.
+	agentSvrSvc *service.AgentServerService
+	// runSem caps the number of claude CLI subprocesses that may be alive
+	// at once ACROSS ALL PROJECTS — the process-wide OOM ceiling. Buffered
+	// channel used as a counting semaphore: every Run acquires a slot on entry
+	// (blocking when full) and releases on return. Sized by NewSubTaskRunner's
+	// runConcurrency argument (env NOVA_SUBTASK_CONCURRENCY; default
+	// DefaultSubTaskConcurrency). Shared with the orchestration queue when main
+	// passes the same channel in, so the two dispatch paths share one ceiling.
+	runSem chan struct{}
+	// limiter is the PER-PROJECT admission gate, shared with the orchestration
+	// queue. It is taken BEFORE runSem (same order on both paths, so the two
+	// can't deadlock) and is what makes every sub-task — manual 重做/继续
+	// included — queue behind its project's configured concurrency instead of
+	// fanning out per click.
+	limiter *service.ProjectLimiter
+	// settingSvc supplies the per-project concurrency on each Run so a settings
+	// change applies to the next dispatch without a restart. Nil keeps whatever
+	// cap the limiter was constructed with.
+	settingSvc *service.SettingService
+}
+
+// NewSubTaskRunner wires the shared sub-task executor. All dependencies are
+// required (the runner will panic-via-nil-deref if any is missing — same
+// convention as the handler constructors, which all assume a fully wired main).
+//
+// runConcurrency caps how many concurrent Run invocations can hold a slot
+// process-wide. Pass 0 to use DefaultSubTaskConcurrency; pass a positive int to
+// override (env NOVA_SUBTASK_CONCURRENCY is the intended source). Negative
+// values are treated as 0. Pass a non-nil globalSem instead to SHARE that
+// ceiling with the orchestration queue (main does); runConcurrency is then only
+// used as the fallback size when globalSem is nil.
+//
+// limiter is the per-project gate (shared with the orchestration queue) and
+// settingSvc refreshes its cap per Run; both may be nil in tests, in which case
+// the runner falls back to a private limiter at the default cap.
+func NewSubTaskRunner(
+	projectSvc *service.ProjectService,
+	subTaskSvc *service.SubTaskService,
+	reqSvc *service.RequirementService,
+	jobs *store.JobStore,
+	llm *llm.Gateway,
+	roleSvc *service.RoleService,
+	jobLogSvc *service.JobLogService,
+	claudeCfg *service.ClaudeConfigService,
+	usageSvc usageRecorder,
+	skillSvc *service.SkillService,
+	platformSvc *service.PlatformTokenService,
+	agentSvrSvc *service.AgentServerService,
+	remoteCoding func(*remoteCodingInput) claudeStreamOutcome,
+	runConcurrency int,
+	globalSem chan struct{},
+	limiter *service.ProjectLimiter,
+	settingSvc *service.SettingService,
+) *SubTaskRunner {
+	if runConcurrency <= 0 {
+		runConcurrency = DefaultSubTaskConcurrency
+	}
+	if globalSem == nil {
+		globalSem = make(chan struct{}, runConcurrency)
+	}
+	if limiter == nil {
+		limiter = service.NewProjectLimiter(service.DefaultSubTaskProjectConcurrency)
+	}
+	return &SubTaskRunner{
+		agentSvrSvc:  agentSvrSvc,
+		projectSvc:   projectSvc,
+		subTaskSvc:   subTaskSvc,
+		reqSvc:       reqSvc,
+		jobs:         jobs,
+		llm:          llm,
+		roleSvc:      roleSvc,
+		jobLogSvc:    jobLogSvc,
+		claudeCfg:    claudeCfg,
+		usageSvc:     usageSvc,
+		skillSvc:     skillSvc,
+		platformSvc:  platformSvc,
+		remoteCoding: remoteCoding,
+		runSem:       globalSem,
+		limiter:      limiter,
+		settingSvc:   settingSvc,
+	}
+}
+
+// SetRemoteCoding injects WizardHandler.runRemoteCoding after construction.
+// main builds the wizard handler with the runner, and the runner needs the
+// wizard's remote path, so the reference is wired once both exist rather than
+// forcing a constructor cycle. Passing nil disables remote dispatch (children
+// always run locally).
+func (r *SubTaskRunner) SetRemoteCoding(fn func(*remoteCodingInput) claudeStreamOutcome) {
+	r.remoteCoding = fn
+}
+
+// NewPendingSubTask is a convenience that performs the three pre-Run writes
+// (insert the sub_tasks row, persist the pre-minted session id, persist the
+// JobStore job id) and returns the row + the job + the newSID that was
+// persisted. It does NOT call MarkRunning — that happens inside Run when the
+// goroutine actually spawns the CLI, so a crash between NewPendingSubTask
+// and the goroutine launch leaves the row in "pending" (RecoverInterrupted
+// will surface it as interrupted on restart).
+//
+// title falls back to truncateForTitle(prompt, 40) when empty so the
+// SubTaskPanel always has a card header to render.
+//
+// modelDisplay is persisted up-front so the SubTaskPanel can show the model
+// badge from the moment the row is visible (before MarkRunning stamps anything
+// else). Pass "" when the model is unspecified.
+//
+// sessionMode persists the user-picked conversation-threading policy on the
+// row (see model.SubTaskSessionMode*). Pass "" to let SubTaskService.Create
+// default to "fork" (the legacy StartSubTask behavior, and the value auto-
+// orchestrated children always take).
+//
+// reportMode persists the user-picked (or default) report-detail policy on
+// the row (see model.SubTaskReportMode*). "auto" is stored verbatim; Run
+// resolves it into brief|full at dispatch time and writes the resolved value
+// back so the card chip and the finished-render branch agree on what ran.
+// Pass "" to let SubTaskService.Create default to "auto".
+func (r *SubTaskRunner) NewPendingSubTask(reqID, title, prompt, modelDisplay, sourceSID, agentServerID, sessionMode, parentSubtaskID, reportMode string) (*model.SubTask, *store.Job, string, error) {
+	st, err := r.subTaskSvc.Create(reqID, title, prompt, modelDisplay, sourceSID, "", 0, agentServerID, sessionMode, parentSubtaskID, "", reportMode)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	newSID := util.NewUUID()
+	if perr := r.subTaskSvc.UpdateSession(st.ID, newSID, sourceSID); perr != nil {
+		log.Printf("[sub-task] failed to persist session for %s: %v", st.ID, perr)
+	}
+	job := r.jobs.Create(reqID)
+	if perr := r.subTaskSvc.UpdateJobID(st.ID, job.ID); perr != nil {
+		log.Printf("[sub-task] failed to persist job_id for %s: %v", st.ID, perr)
+	}
+	if modelDisplay != "" {
+		if perr := r.subTaskSvc.UpdateModel(st.ID, modelDisplay); perr != nil {
+			log.Printf("[sub-task] failed to persist model for %s: %v", st.ID, perr)
+		}
+		st.Model = modelDisplay
+	}
+	return st, job, newSID, nil
+}
+
+// AcquireGates takes the same two admission gates Run uses — the per-project
+// limiter then the process-wide runSem — so a non-Claude sub-task (the shell
+// push/PR job, see handler/push_pr_shell.go) honors the exact same project-
+// concurrency cap as LLM children. Without this, a parallel shell push could
+// race another requirement's git operations on the same checkout / git index
+// lock. The returned release func frees both gates (idempotent — safe to call
+// once). The job gets "⏳ 排队中…" frames while it waits, mirroring Run so the
+// SubTaskPanel card reads identically regardless of execution backend.
+//
+// Gate ORDER matters (limiter before runSem, same as Run) so this path can
+// never deadlock against the orchestration queue or Run. The cap is refreshed
+// from settings first so a just-saved subtask.concurrency value applies here
+// too.
+func (r *SubTaskRunner) AcquireGates(projectID string, job *store.Job) (release func()) {
+	if r.settingSvc != nil {
+		if conc, _, _, cerr := r.settingSvc.SubTaskConfig(); cerr == nil {
+			r.limiter.SetMax(conc)
+		} else {
+			log.Printf("[sub-task] read sub-task settings: %v (keeping cap %d)", cerr, r.limiter.Max())
+		}
+	}
+	if !r.limiter.TryAcquire(projectID) {
+		job.Append(store.LogLine{Type: "phase", Content: fmt.Sprintf("⏳ 排队中（当前项目并发上限 %d 已满）...", r.limiter.Max())})
+		for !r.limiter.TryAcquire(projectID) {
+			time.Sleep(750 * time.Millisecond)
+		}
+	}
+	select {
+	case r.runSem <- struct{}{}:
+		// slot acquired immediately
+	default:
+		job.Append(store.LogLine{Type: "phase", Content: fmt.Sprintf("⏳ 等待空闲 worker slot（进程并发上限 %d 已满）...", cap(r.runSem))})
+		r.runSem <- struct{}{}
+	}
+	once := false
+	return func() {
+		if once {
+			return
+		}
+		once = true
+		r.limiter.Release(projectID)
+		<-r.runSem
+	}
+}
+
+// resolveEffectiveAgentServer returns the environment a sub-task actually runs
+// in — the SINGLE source of truth for both dispatch paths (SubTaskRunner.Run
+// for manual / merge children and WizardHandler.ExecuteOrchestratedChild for
+// auto-orchestrated children). Reading it in one place is what keeps the
+// SubTaskPanel card (which renders EffectiveAgentServerID, resolved by
+// SubTaskService.attachEffectiveEnv) and the actual claude dispatch from
+// drifting apart when the requirement's environment changes after the row was
+// created.
+//
+// Resolution order:
+//   - st.EffectiveAgentServerID != ""  → the server-resolved value (already
+//     carries the legacy-NULL fallback applied by attachEffectiveEnv).
+//   - st.AgentServerIDSet              → the row's own raw value. This branch is
+//     load-bearing twice over:
+//     (a) it is the ONLY branch the orchestrated path ever takes, because
+//     OrchestrationQueue reaches us through ClaimNextPending, which re-selects
+//     the row via scanSubTask and never runs attachEffectiveEnv — so
+//     EffectiveAgentServerID is always "" there even for a remote child. Falling
+//     through to the parent lookup on that path would send the child to the
+//     local checkout while its card showed a remote server.
+//     (b) it preserves an explicit 本地 choice: an empty value on a row written
+//     after the column existed means the user deliberately picked 本地 and MUST
+//     NOT fall back to a remote parent, or the override would be silently
+//     redirected back to that remote host.
+//   - otherwise (legacy row read before the column existed, NULL) → fall back
+//     to the parent requirement's agent_server_id.
+func resolveEffectiveAgentServer(st *model.SubTask, req *model.Requirement) string {
+	if st != nil {
+		if st.EffectiveAgentServerID != "" {
+			return st.EffectiveAgentServerID
+		}
+		if st.AgentServerIDSet {
+			return st.AgentServerID
+		}
+	}
+	if req == nil {
+		return ""
+	}
+	return req.AgentServerID
+}
+
+// appendCrossEnvHint surfaces the execution-consistency caveat when a sub-task
+// runs on a different environment than the main task. Shared by Run and
+// ExecuteOrchestratedChild so the wording lives in exactly one place.
+//
+// The wording depends on the requirement's code-transport mode
+// (requirements.sync_mode, see service.SyncModeRemote / SyncModeLocal):
+//   - SyncModeRemote (""): the remote worker clones/reuses a worktree sourced
+//     from origin, so unpushed local changes are NOT visible there.
+//   - SyncModeLocal ("local"): the code travels as a git bundle whose source
+//     (up) and destination (down, after every round) is the LOCAL isolated
+//     worktree. Unpushed local changes DO travel with it, and a locally-run
+//     sub-task sees whatever the last sync-back landed.
+//
+// No-op when the two environments match, or when job is nil (defensive — the
+// orchestrated path assigns job slightly later than the early-exit guards).
+func appendCrossEnvHint(job *store.Job, effectiveServerID, parentServerID, syncMode string) {
+	if job == nil || effectiveServerID == parentServerID {
+		return
+	}
+	localSync := syncMode == service.SyncModeLocal
+	switch {
+	case effectiveServerID == "":
+		// Sub-task runs locally while the main task runs on an Agent server.
+		content := "ℹ️ 本子任务在「本地」执行（与主任务环境不同），仅能看到本地工作区/已推送到该需求分支的代码，主任务环境中未推送的改动不会带过来。"
+		if localSync {
+			content = "ℹ️ 本子任务在「本地」执行（与主任务环境不同）：本需求为本地仓库同步模式，主任务的代码每轮以 git bundle 回落到本地隔离 worktree，本地子任务看到的是最近一次同步后的状态。"
+		}
+		job.Append(store.LogLine{Type: "message", Content: content})
+	case localSync:
+		job.Append(store.LogLine{Type: "message", Content: "ℹ️ 本子任务在 Agent Server 执行（与主任务环境不同），代码以本地同步方式（git bundle）传输到该服务器，本地工作区未推送的改动会一并带过去。"})
+	default:
+		job.Append(store.LogLine{Type: "message", Content: "ℹ️ 本子任务在 Agent Server 执行（与主任务环境不同），将从 origin 检出该需求分支，未推送的改动不会带过来。"})
+	}
+}
+
+// Run spawns the claude CLI subprocess for a sub-task row and writes the
+// final artifact to sub_tasks.artifact on completion.
+//
+// body is the user's free-text sub-task description (becomes the prompt body).
+// modelOverride, when non-empty, wins over the developer role's configured
+// model. adjust flips the prompt header between "## 子任务" and "## 追加调整"
+// so the child agent's contextualization stays consistent with the wizard's
+// manual sub-task composer. fork controls the session-derivation strategy:
+//   - fork=true  → mint a brand-new session id and `--fork-session` off the
+//     parent. This is the original Redo / StartSubTask / AdjustSubTask path;
+//     the child inherits the parent's conversation context but executes in
+//     a fresh JSONL session so a previous failure trace doesn't pollute it.
+//   - fork=false → reuse the parent's existing session_id (no fork, no new
+//     JSONL). This is the Continue path: `--resume <parent.SessionID>` runs
+//     the child in the same line of conversation the previous attempt left
+//     off in, appending to the existing artifact log. Used by ContinueSubTask
+//     so the user can pick up an interrupted sub-task without losing the
+//     partial work the previous run had already produced on disk.
+//
+// For the remote-coding branch (Agent server dispatch) the runner still hands
+// the newSID/ForkSessionID to the helper unchanged; the remote worker reads
+// the same flags. Stop is not exposed for remote runs in v1 — StopSubTask
+// short-circuits with 501 STOP_REMOTE_NOT_SUPPORTED before reaching the
+// runner, so the runner's remote branch is allowed to leave SetCmd unset.
+//
+// Side effects on success:
+//   - sub_tasks.status transitions to running (via MarkRunning)
+//   - the spawned JobStore job is appended with live phase/message lines
+//   - on completion, sub_tasks.artifact is filled with a Markdown report
+//     wrapping the claude finalResult, and job.Finish is called
+//
+// Pre: the sub_tasks row is already created with status=pending and has
+// its source_session_id populated. NewPendingSubTask should be used to set
+// that up; see StartSubTask in wizard.go for the canonical ordering.
+//
+// body is the user's free-text sub-task description (becomes the prompt body).
+// modelOverride, when non-empty, wins over the developer role's configured
+// model. adjust flips the prompt header between "## 子任务" and "## 追加调整"
+// so the child agent's contextualization stays consistent with the wizard's
+// manual sub-task composer.
+//
+// parentSourceSID is the parent sub-task's own source_session_id (i.e. the
+// session the parent was itself forked from). AdjustSubTask / RedoSubTask
+// pass the parent's row's SourceSessionID; StartSubTask and orchestrated
+// children pass "" (they have no sub-task parent). The local-path fallback
+// loop uses it as the second candidate when the primary source's JSONL is
+// missing on disk, walking up the chain: sourceSID → parentSourceSID →
+// req.CodingSessionID.
+func (r *SubTaskRunner) Run(
+	req *model.Requirement,
+	st *model.SubTask,
+	job *store.Job,
+	newSID string,
+	sourceSID string,
+	body string,
+	modelOverride string,
+	configIDOverride string,
+	adjust bool,
+	fork bool,
+	freshSession bool,
+	bare bool,
+	parentSourceSID string,
+	reportMode string,
+) {
+	// Best-effort persistence: backend restart mid-run won't lose the log.
+	defer func() {
+		lines, status, exitCode := job.Snapshot()
+		log.Printf("[sub-task] defer-Save job_id=%s req_id=%s sub_task_id=%s status=%s exit=%d lines=%d", job.ID, st.RequirementID, st.ID, status, exitCode, len(lines))
+		if perr := r.jobLogSvc.Save(job.ID, st.RequirementID, string(status), exitCode, job.StartedAt, job.FinishedAt, lines, job.Model); perr != nil {
+			log.Printf("[sub-task] failed to persist job log %s: %v", job.ID, perr)
+		} else {
+			log.Printf("[sub-task] defer-Save OK job_id=%s", job.ID)
+		}
+	}()
+	// Terminal-state fallback (same rationale as the coding goroutine in
+	// wizard_coding.go): a panic in this goroutine used to take the whole nova
+	// process down (unrecovered), and any early return left the job running
+	// forever, so the sub-task card spun on "streaming" with no way out.
+	//
+	// Ordering: registered AFTER the Save defer above and BEFORE the runSem
+	// release below. LIFO therefore gives runSem release → this fallback → Save,
+	// which is what we want on both counts: the semaphore is freed before the
+	// (possibly verbose) fallback runs, and Save is last so the persisted
+	// snapshot is always terminal.
+	//
+	// Scope note: covers panics and early returns only — a goroutine blocked in
+	// an unbounded SFTP/HTTP call never reaches its defers. Those call sites are
+	// guarded by timeouts (see wizard_remote.go).
+	defer func() {
+		if rec := recover(); rec != nil {
+			// Named `rec`, not `r`: `r` is this method's receiver.
+			log.Printf("[sub-task] panic recovered in job %s (sub_task %s): %v\n%s", job.ID, st.ID, rec, debug.Stack())
+			job.Append(store.LogLine{Type: "error", Content: "❌ 内部异常，任务已中止: " + fmt.Sprint(rec)})
+		}
+		// Never leave the job in JobRunning. Idempotent Finish makes the happy
+		// path (the run already Finished) a no-op here.
+		if _, status, _ := job.Snapshot(); status == store.JobRunning {
+			job.Finish(1, store.JobError)
+		}
+	}()
+
+	// Admission, two gates in a fixed order (same order the orchestration queue
+	// uses, so they can never deadlock against each other):
+	//
+	//  1. the PER-PROJECT gate — "子任务从项目的角度排队": one project may have
+	//     at most `subtask.concurrency` children in flight, while other
+	//     projects keep running in parallel. Every manual entry point
+	//     (StartSubTask / Adjust / 重做 / 继续) funnels through Run, so manual
+	//     recovery queues behind exactly the same cap as automatic dispatch.
+	//  2. the process-wide ceiling — unlimited concurrency tips the OS OOM /
+	//     macOS jetsam killer into SIGKILLing the parent nova process (a signal
+	//     Go cannot intercept: the "system exits for no reason" symptom).
+	//
+	// Unlike the tick loop (which must not block and defers to its next pass),
+	// this path waits: the user clicked, so the sub-task should eventually run.
+	// Polling rather than a condition variable because the cap itself is
+	// mutable and sub-tasks last minutes — a sub-second poll is free by
+	// comparison. Both waits log into the job panel so the user sees a queue,
+	// not a frozen UI.
+	//
+	// Refresh the cap from settings first so a just-saved value applies to this
+	// dispatch.
+	if r.settingSvc != nil {
+		if conc, _, _, cerr := r.settingSvc.SubTaskConfig(); cerr == nil {
+			r.limiter.SetMax(conc)
+		} else {
+			log.Printf("[sub-task] read sub-task settings: %v (keeping cap %d)", cerr, r.limiter.Max())
+		}
+	}
+	projectID := req.ProjectID
+	if !r.limiter.TryAcquire(projectID) {
+		job.Append(store.LogLine{Type: "phase", Content: fmt.Sprintf("⏳ 排队中（当前项目并发上限 %d 已满）...", r.limiter.Max())})
+		for !r.limiter.TryAcquire(projectID) {
+			time.Sleep(750 * time.Millisecond)
+		}
+	}
+	defer r.limiter.Release(projectID)
+	select {
+	case r.runSem <- struct{}{}:
+		// slot acquired immediately
+	default:
+		job.Append(store.LogLine{Type: "phase", Content: fmt.Sprintf("⏳ 等待空闲 worker slot（进程并发上限 %d 已满）...", cap(r.runSem))})
+		r.runSem <- struct{}{}
+	}
+	defer func() { <-r.runSem }()
+
+	// The wait above can last minutes, and the user may well have stopped the
+	// sub-task while it sat in the queue (StopSubTask accepts a queued row and
+	// flips it to 'stopped'). Honor that before spawning anything — otherwise
+	// the card would go from 已停止 back to 运行中 on its own.
+	if cur, gerr := r.subTaskSvc.Get(st.ID); gerr == nil && cur != nil && cur.Status == model.SubTaskStatusStopped {
+		job.Append(store.LogLine{Type: "message", Content: "⏹ 排队期间已被停止，未启动执行"})
+		job.Finish(0, store.JobDone)
+		return
+	}
+
+	// Only now does the row become "运行中": flipping it before the gates would
+	// make a queued sub-task render as running for as long as it waits, which
+	// is the exact confusion the project queue is meant to remove. It also
+	// keeps duration_seconds measuring execution time, not queue time.
+	startTime, mErr := r.subTaskSvc.MarkRunning(st.ID)
+	if mErr != nil {
+		log.Printf("[sub-task] failed to mark running for %s: %v", st.ID, mErr)
+	}
+
+	role := "🤖 调整子任务启动中..."
+	if !adjust {
+		role = "🤖 子任务启动中..."
+	}
+	if !fork {
+		role = "🤖 继续子任务执行..."
+	}
+	job.Append(store.LogLine{Type: "phase", Content: role})
+	job.Append(store.LogLine{Type: "message", Content: "📝 提示词: " + truncateForLog(body, 240)})
+
+	// Resolve the effective execution environment for this sub-task through the
+	// single shared resolver — the orchestrated-child path
+	// (ExecuteOrchestratedChild) must produce the exact same answer, otherwise
+	// the card and the actual dispatch diverge. See resolveEffectiveAgentServer.
+	effectiveServerID := resolveEffectiveAgentServer(st, req)
+	appendCrossEnvHint(job, effectiveServerID, req.AgentServerID, req.SyncMode)
+
+	// Resolve the developer role's model + its bound config id. The model
+	// drives which base URL the child should hit: when the user picks a
+	// model from a non-active claude_configs row (or the developer role is
+	// bound to a different config than the executor role), the executor's
+	// binding would send the request to the wrong gateway. We resolve the
+	// matching config below so model and base URL always agree.
+	_, devModel, devCfgID := r.roleConfig("developer")
+	modelName := devModel
+	// Inherit the parent requirement's persisted developer model so a manual
+	// sub-task defaults to the SAME model the requirement was developed with
+	// (not the developer role / active-config default). Skip the '默认模型'
+	// sentinel — it means "no specific model", so we keep the role default.
+	// An explicit modelOverride (composer picker / redo) still wins below.
+	if req != nil && req.DeveloperModel != "" && req.DeveloperModel != DefaultModelLabel {
+		modelName = req.DeveloperModel
+	}
+	if modelOverride != "" {
+		modelName = modelOverride
+	}
+	job.SetModel(modelName)
+
+	// Workdir: prefer the requirement's isolated worktree. Fallback to
+	// project checkout for legacy rows.
+	workDir := ""
+	var proj *model.Project
+	if r.projectSvc != nil {
+		if p, perr := r.projectSvc.Get(req.ProjectID); perr == nil {
+			proj = p
+			workDir = proj.LocalPath
+		}
+	}
+	if req.WorktreePath != "" {
+		// Drift guard: the persisted worktree_path must match the path for
+		// THIS reqID at the current project's local_path. Otherwise the
+		// sub-task would run in another requirement's directory
+		// (req_c46e8d66491ae3a2 → req_cd5079181af7335a). Log + drop the
+		// stale path; anchorWorktree on the next coding round will clear
+		// the persisted row.
+		projPath := ""
+		if proj != nil {
+			projPath = proj.LocalPath
+		}
+		if matches, expected := WorktreePathMatches(req.ID, req.WorktreePath, projPath); !matches {
+			log.Printf("[sub-task] %s (sub_task %s): drifted worktree_path %q (expected %q) — falling back to project dir",
+				req.ID, st.ID, req.WorktreePath, expected)
+			job.Append(store.LogLine{Type: "warning", Content: fmt.Sprintf("⚠️ 子任务：持久化的 worktree 路径 %q 与 reqID %s 不匹配，回退到项目目录 %q", req.WorktreePath, req.ID, projPath)})
+		} else if _, statErr := os.Stat(req.WorktreePath); statErr == nil {
+			workDir = req.WorktreePath
+		}
+	}
+	if workDir == "" {
+		// 诊断增强：把尝试过的目录都带上，便于运维/用户一眼看到失败原因
+		// （req_b646601dbc5e7ac3 现象：定时任务日志只打一行「无法解析工作目录」，
+		//  完全看不出哪个 worktree 没 stat 通过、项目的本地路径是什么）。
+		projPath := ""
+		if proj != nil {
+			projPath = proj.LocalPath
+		}
+		diag := fmt.Sprintf("❌ 无法解析工作目录（sub_task_id=%s, req_id=%s, project_id=%s, worktree_path=%q, project_local_path=%q）",
+			st.ID, req.ID, req.ProjectID, req.WorktreePath, projPath)
+		job.Append(store.LogLine{Type: "error", Content: diag})
+		job.Finish(1, store.JobError)
+		r.subTaskSvc.Finish(st.ID, model.SubTaskStatusError, buildSubTaskArtifact(st, modelName, diag, time.Now()), modelName, model.SubTaskTokens{}, 0, startTime)
+		return
+	}
+
+	// v0.5.x: 三阶段（理解 / 实施 / 小结）只在手动触发路径打开。auto / push_pr
+	// 子任务的 live log 渲染和自动批派逻辑保持不变——它们依然走单一的 artifact
+	// 路径，phase_* 列保持空、phase_emitted=0、前端不渲染三段区。
+	//
+	// v0.5.x 报告详略：手动路径再叠加一道 reportMode 门。resolvedReportMode
+	// 是「auto 在这里已经被启发式判完的最终值」——brief 关掉 phase tracker
+	// 与三段指令，full 等同于旧行为。解析完后立刻写回行（UpdateReportMode），
+	// 卡片 chip 与终态渲染分支都读这个值。
+	resolvedReportMode := resolveReportMode(reportMode, body)
+	if perr := r.subTaskSvc.UpdateReportMode(st.ID, resolvedReportMode); perr != nil {
+		log.Printf("[sub-task] failed to persist report_mode for %s: %v", st.ID, perr)
+	}
+	st.ReportMode = resolvedReportMode
+
+	phaseEnabled := phaseEnabledForSource(st.Source) && resolvedReportMode != model.SubTaskReportModeBrief
+	var phaseTrack *phaseTracker
+	if phaseEnabled {
+		phaseTrack = &phaseTracker{}
+	}
+	log.Printf("[sub-task] phaseEnabled=%v source=%q reportMode=%q resolved=%q id=%s", phaseEnabled, st.Source, reportMode, resolvedReportMode, st.ID)
+
+	// Brief 模式给用户一个可见的提示：解释为什么这条子任务不会出三段报告。
+	// 仅手动路径且为 brief 时输出；auto / push_pr 行 phase 本来就不渲染，
+	// 不需要这条提示。
+	if phaseEnabledForSource(st.Source) && resolvedReportMode == model.SubTaskReportModeBrief {
+		job.Append(store.LogLine{Type: "message", Content: "🪶 简洁模式：本子任务直接执行，不生成三段式报告。"})
+	}
+
+	var prompt string
+	switch {
+	case !fork:
+		prompt = "## 继续执行\n\n" + body + "\n"
+	case adjust:
+		prompt = "## 追加调整\n\n" + body + "\n"
+	default:
+		prompt = "## 子任务\n\n" + body + "\n"
+	}
+	switch {
+	case phaseEnabled:
+		prompt += phaseInstructionsBlock
+	case phaseEnabledForSource(st.Source):
+		// 手动路径 + brief：注入简洁指令，让 claude 知道这次只回 1~3 句。
+		prompt += briefInstructionsBlock
+	}
+	prompt += "\n> 你是执行者：请直接动手实现本子任务并落盘代码改动，不要再做任务拆分。\n"
+	// Replace the legacy GitCommitConvention tail with the full project
+	// context block (GitCommitConvention lives at the head of the rendered
+	// block, so the assistant still sees the no-AI-trailer / no-typed-creds
+	// rule). Push-pr children get forPR=true so they also see PRLangRules.
+	prompt += "\n" + gitProjectBlock(r.projectSvc, r.platformSvc, req, st.Source == model.SubTaskSourcePushPR) + "\n"
+	// Bare ("新会话（裸 claude）") path: skip --resume, skip parent context
+	// injection, skip the executor role system prompt — invoke claude with
+	// only the user's free-text body. Takes priority over freshSession so
+	// callers that pass both still get the bare experience. The CLI argv
+	// below sees sourceSID="" and SystemPrompt="" which together drop both
+	// --resume and --system-prompt from streamArgs (gateway.go:407, the
+	// empty-string short-circuit).
+	if bare {
+		freshSession = false
+		sourceSID = ""
+		job.Append(store.LogLine{
+			Type:    "message",
+			Content: "🪶 已选择「裸 claude」会话：不注入上下文、不携带角色系统提示词，使用 CLI 内置默认。",
+		})
+	}
+	// Fresh-session path: prepend the parent context block so the new
+	// claude session knows enough to act on the user's instruction even
+	// without --resume. The block (built by buildParentContext) is bounded
+	// to 32 KB and follows a strict priority order — requirement title
+	// / description always survive, lower-priority sections truncate as
+	// the budget tightens. See wizard_subtask.go for the full policy.
+	//
+	// The sourceSID clear is OUTSIDE the `if ctx != ""` block on purpose:
+	// when the parent has no injectable context (empty description, no
+	// design docs, missing JSONL, no prior sub-task rows, no usage
+	// snapshot), buildParentContext returns "" and we still must drop the
+	// stale parent SID so runLocalSubTaskAttempt / the remote caller do not
+	// `--resume` a JSONL that does not exist on disk. They substitute newSID
+	// as `--session-id` instead (starting a fresh conversation keyed by the
+	// id we persisted), so the clear no longer risks the CLI seeing a stale
+	// sid — but keeping the clear is still what flips Resume=false.
+	if freshSession {
+		if ctx := buildParentContext(req, r.subTaskSvc, sourceSID); ctx != "" {
+			prompt = ctx + "\n" + prompt
+			job.Append(store.LogLine{Type: "message", Content: "🧩 已注入父任务上下文（前 200 字预览：" + truncateForLog(ctx, 200) + "）"})
+		}
+		// Clear the row's source_session_id so audit readers don't
+		// mistake this row for a forked child of a session that
+		// doesn't exist on the remote. NewPendingSubTask already
+		// persisted the parent SID; we overwrite it here in the
+		// goroutine (after the API has returned) so the response is
+		// never blocked on this write. Always runs — see comment above
+		// on why the empty-ctx case must also clear.
+		if perr := r.subTaskSvc.UpdateSession(st.ID, newSID, ""); perr != nil {
+			log.Printf("[sub-task] failed to clear source_session_id for fresh-session %s: %v", st.ID, perr)
+		}
+		sourceSID = ""
+	}
+	// Bare path also clears source_session_id so the audit trail and the
+	// SubTaskCard display stay consistent with the "new session" framing.
+	if bare {
+		if perr := r.subTaskSvc.UpdateSession(st.ID, newSID, ""); perr != nil {
+			log.Printf("[sub-task] failed to clear source_session_id for bare-session %s: %v", st.ID, perr)
+		}
+	}
+	if r.skillSvc != nil {
+		prompt = llm.ApplyMentionedSkills(prompt, workDir, r.mentionedSkills(req.Title+" "+body))
+	}
+
+	execSystemPrompt, _, executorConfigID := r.roleConfig(executorRoleKey)
+	// Pick the Claude config the resolved model actually belongs to, so the
+	// gateway (ANTHROPIC_BASE_URL / AUTH_TOKEN) always matches ANTHROPIC_MODEL:
+	//   1. caller-supplied configIDOverride (explicit pick — composer ModelSelect
+	//      / merge push path's pr_author binding) wins verbatim
+	//   2. otherwise pickConfigForModel(modelName, …) — the inherited/persisted
+	//      config when it owns the model, else the config that owns the model
+	//      (this is what recovers a requirement whose developer_model was
+	//      persisted before developer_config_id existed), else the parent
+	//      requirement's persisted config / developer role / executor role
+	//      binding in that order
+	// Model and config must be resolved together: inheriting the parent's model
+	// while keeping the role's bound gateway was the "配置=默认配置 但模型=a模型"
+	// mismatch (and a 400 from the wrong base URL).
+	parentDevCfgID := ""
+	if req != nil {
+		parentDevCfgID = req.DeveloperConfigID
+	}
+	finalConfigID := configIDOverride
+	if finalConfigID == "" {
+		finalConfigID = pickConfigForModel(r.claudeCfg, modelName, parentDevCfgID, devCfgID, executorConfigID)
+	}
+	// Record the resolved config on the row (best-effort, before dispatch so an
+	// aborted/failed child still shows which gateway it was aimed at). The
+	// sub-task card and the audit trail then answer "which config+model did this
+	// child inherit from the main task".
+	if perr := r.subTaskSvc.UpdateClaudeConfigID(st.ID, finalConfigID); perr != nil {
+		log.Printf("[sub-task] failed to persist claude_config_id for %s: %v", st.ID, perr)
+	}
+
+	// "sub_task" step key — distinct from "coding" / "adjust_coding" so
+	// token-usage rollups don't double-count.
+	subUsage := r.usageCtxForConfig("sub_task", st.RequirementID, req.ProjectID, job.ID, modelName, "", body, finalConfigID)
+
+	// Execution-consistency: when the parent requirement was developed on an
+	// Agent server, its code lives in that host's worktree — a locally-spawned
+	// child would edit a stale (or missing) checkout and its commits would
+	// never reach the branch. Dispatch the child to the SAME server; the
+	// remote helper reuses the per-requirement remote worktree and pushes on
+	// success, so the requirement's branch stays the single source of truth.
+	// This covers every child dispatch that goes through Run: manual sub-tasks,
+	// orchestrated children, and the merge push+PR sub-task.
+	if effectiveServerID != "" && r.agentSvrSvc != nil && r.remoteCoding != nil {
+		// Fresh-session path on the remote: pass freshSession=true so
+		// wizard_remote skips SFTP upload entirely and drops --resume
+		// / --fork-session from the worker argv. The session id we
+		// mint here still flows through to --session-id so the JSONL
+		// is named correctly on disk.
+		//
+		// BUT sourceSID was cleared above for freshSession/bare (stale-
+		// parent guard), so if we passed sourceSID as sessionArg the
+		// worker would receive SessionID="" → streamArgs emits no
+		// --session-id → the remote CLI mints a random id and the JSONL
+		// lands under an id the DB never recorded (same DB↔disk mismatch
+		// the local path fixes in runLocalSubTaskAttempt). Substitute
+		// newSID for the fresh/bare paths so the remote session is keyed
+		// by the id we persist. sourceSID stays "" so the SFTP-skip and
+		// resume=false logic in wizard_remote is unchanged.
+		remoteSessionArg := sourceSID
+		if freshSession || bare {
+			remoteSessionArg = newSID
+		}
+		out := r.remoteCoding(&remoteCodingInput{
+			job:      job,
+			serverID: effectiveServerID,
+			req: startCodingReq{
+				RequirementTitle: req.Title + " / " + st.Title,
+				RequirementID:    req.ID,
+				BranchName:       req.BranchName,
+				AgentServerID:    effectiveServerID,
+			},
+			reqRow:         req,
+			prompt:         prompt,
+			sourceSID:      sourceSID,
+			fork:           fork,
+			sessionArg:     remoteSessionArg,
+			forkSessionID:  newSID,
+			model:          modelName,
+			claudeConfigID: finalConfigID,
+			usage:          subUsage,
+			FreshSession:   freshSession,
+			Bare:           bare,
+		})
+		// v0.5.x: 远端 Agent 服务器路径暂未接入 phase tracker；保持单一 artifact 落库。
+		r.finishSubTask(st, job, out, modelName, startTime, nil)
+		return
+	}
+
+	// Local execution: resolve resume / fork into the right CLI argv.
+	credEnv, credCleanup := gitCredentialEnv(r.projectSvc, r.platformSvc, req)
+	defer credCleanup()
+	// Pin the project's git committer identity into Claude's env so its
+	// `git commit` runs with the platform_token.git_user_* name/email
+	// instead of falling back to the host's ~/.gitconfig. Mirrors the
+	// pattern in merge.go Resolve (merge.go:889-897). Empty on any miss —
+	// callers must skip the env entries so un-bound legacy projects keep
+	// their ambient gitconfig behaviour.
+	if name, email := lookupGitIdentity(r.projectSvc, r.platformSvc, req); name != "" || email != "" {
+		credEnv = append(credEnv, buildIdentityEnv(name, email)...)
+	}
+	// Platform-token env so the child can call `gh` / `glab` / `tea` /
+	// REST API against the project's configured platform. SSH / unbound
+	// projects skip this block (platformRunEnv returns only NOVA_COMMIT_*
+	// or nothing). The project local path travels as worktree-or-project —
+	// assembleGitCredEnv's caller already knows the workdir but we re-pass
+	// proj.LocalPath here so script-mode (commit_script=…) and the worktree
+	// see the same NOVA_COMMIT_* triple.
+	projPath := ""
+	if proj != nil {
+		projPath = proj.LocalPath
+	}
+	if platEnv := platformRunEnv(r.projectSvc, r.platformSvc, req, workDir, projPath); len(platEnv) > 0 {
+		credEnv = append(credEnv, platEnv...)
+	}
+	// Register the raw token for log redaction — symmetric with the
+	// execStartCoding / AdjustCoding / ContinueCoding wiring. Same
+	// helper, same "miss = no-op" semantics.
+	if secretVals := secretsForAdjustRedaction(r.projectSvc, r.platformSvc, req); secretVals != nil {
+		job.SetSecrets(secretVals)
+	}
+	// Bare path drops the executor role system prompt — the user explicitly
+	// asked for a "裸 claude" session that uses CLI built-in defaults. Any
+	// other path inherits the executor persona, including the "你是一位资深
+	// 软件工程师…" persona that "## 子任务" / "## 追加调整" headers were
+	// designed to coexist with.
+	systemPromptForRun := execSystemPrompt
+	if bare {
+		systemPromptForRun = ""
+	}
+
+	var out claudeStreamOutcome
+	if !fork {
+		// ContinueSubTask path: single attempt, no fallback. Per user
+		// decision (2026-09-17) the stale-session hard-fail semantics for
+		// --resume-in-place are preserved — a stale parent JSONL here
+		// means the user must "重做" rather than auto-recover.
+		out = r.runLocalSubTaskAttempt(
+			st, job, prompt, systemPromptForRun, modelName,
+			sourceSID, newSID,
+			adjust, /*forkFlag*/ false,
+			freshSession, bare,
+			workDir, subUsage, finalConfigID, credEnv, phaseTrack,
+		)
+	} else {
+		// fork=true (StartSubTask / AdjustSubTask / RedoSubTask): try the
+		// caller-supplied source SID first, then walk up the parent chain
+		// on stale. fresh-session / bare StartSubTask paths naturally
+		// collapse to one attempt because sourceSID was cleared to "" in
+		// the prompt-building block above.
+		//
+		// Belt-and-suspenders: even though the prompt-building block above
+		// clears sourceSID for freshSession/bare, staleSourceCandidates
+		// would otherwise still walk up to parentSourceSID and
+		// req.CodingSessionID — both of which can be stale (the JSONL
+		// files may have been cleaned up between runs). On the
+		// fresh-session path we explicitly opt out of any parent-chain
+		// retry: the user picked "新会话" precisely because the parent
+		// session is suspect, so retrying against the same parent chain
+		// would just re-surface the same "❌ 源会话已失效" symptom.
+		candidates := staleSourceCandidates(sourceSID, parentSourceSID, req.CodingSessionID)
+		if freshSession || bare {
+			candidates = []string{""}
+		}
+		for idx, src := range candidates {
+			sidForThisAttempt := newSID
+			if idx > 0 {
+				// First attempt must keep the AdjustSubTask pre-stamped
+				// newSID so the DB row matches what the API response
+				// already returned. Subsequent retries mint fresh UUIDs
+				// and stamp them through UpdateSession below.
+				sidForThisAttempt = util.NewUUID()
+			}
+			// Persist the chosen source/new pair on the row so the audit
+			// trail and any subsequent "继续执行" resume the right JSONL.
+			if perr := r.subTaskSvc.UpdateSession(st.ID, sidForThisAttempt, src); perr != nil {
+				log.Printf("[sub-task] UpdateSession warn for %s: %v", st.ID, perr)
+			}
+			if idx > 0 {
+				job.Append(store.LogLine{Type: "phase",
+					Content: fmt.Sprintf("🔄 子任务源会话=%s (回退第 %d 层)", src, idx)})
+			}
+			out = r.runLocalSubTaskAttempt(
+				st, job, prompt, systemPromptForRun, modelName,
+				src, sidForThisAttempt,
+				/*adjustFlag*/ idx == 0 && adjust,
+				/*forkFlag*/  true,
+				freshSession, bare,
+				workDir, subUsage, finalConfigID, credEnv, phaseTrack,
+			)
+			// Success: claude returned a real finalResult without stale error.
+			if !out.staleSession && out.errMsg == "" && out.finalResult != "" {
+				break
+			}
+			// Non-stale error (network / rate-limit / model error): bail,
+			// do NOT retry — retrying would amplify the failure.
+			if !out.staleSession {
+				break
+			}
+			// Last candidate also stale: fall through to the 4-way
+			// diagnostic in finishSubTask (preserves the user-visible
+			// "❌ 源会话已失效…" wording that downstream log-grep alerts
+			// key off).
+			if idx == len(candidates)-1 {
+				break
+			}
+			job.Append(store.LogLine{Type: "phase",
+				Content: "🔄 源会话已过期，自动尝试上一级会话..."})
+		}
+	}
+	r.finishSubTask(st, job, out, modelName, startTime, phaseTrack)
+}
+
+// runLocalSubTaskAttempt launches a single claude subprocess for the local
+// sub-task path and returns its outcome. Mirrors the original Run's local
+// branch (argv construction + runClaudeStream) but exposes sourceSID /
+// newSID / adjustFlag / forkFlag so the stale-session fallback loop in Run
+// can re-call it with different chain entries.
+//
+// freshSession / bare override the resume / fork flags to false (per the
+// original local branch's "no --resume at all" handling). job lifecycle is
+// caller-owned: SetCmd replaces any prior cmd on the job (safe because
+// runClaudeStream is synchronous and waits for the cmd to exit before
+// returning), and the per-call cancel() defers fire when this function
+// returns.
+func (r *SubTaskRunner) runLocalSubTaskAttempt(
+	st *model.SubTask,
+	job *store.Job,
+	prompt, systemPromptForRun, modelName string,
+	sourceSID, newSID string,
+	adjustFlag, forkFlag bool,
+	freshSession, bare bool,
+	workDir string,
+	subUsage *usageCtx,
+	finalConfigID string,
+	credEnv []string,
+	tracker *phaseTracker,
+) claudeStreamOutcome {
+	resumeFlag := true
+	forkFor := forkFlag
+	// sessionIDForCLI is the value the CLI sees for --session-id / --resume.
+	// On the fork / continue paths it's the parent's sourceSID. On the
+	// freshSession / bare paths sourceSID has already been cleared (to avoid
+	// forwarding a stale parent id), so we MUST substitute newSID here —
+	// otherwise streamArgs sees SessionID="" and emits NO --session-id at
+	// all, the CLI mints its own random session id, and the JSONL lands
+	// under an id the DB never recorded. That DB↔disk mismatch is exactly
+	// what makes a later AdjustSubTask's `--resume <parent.session_id>` fail
+	// with "session not found" and trigger the stale-session fallback (which
+	// then resumes the semantically-unrelated coding_session_id). Mirrors
+	// the architect fresh path (wizard_architect.go:484-490) which passes
+	// newDesignSID as sessionArg for the same reason.
+	sessionIDForCLI := sourceSID
+	if freshSession || bare {
+		resumeFlag = false
+		forkFor = false
+		sessionIDForCLI = newSID
+	}
+	cmd, cancel, hb := r.llm.GenerateCode(llm.StreamOpts{
+		Prompt:         prompt,
+		WorkDir:        workDir,
+		SystemPrompt:   systemPromptForRun,
+		Model:          cliModelArg(modelName),
+		ClaudeConfigID: finalConfigID,
+		// --resume <sourceSID> --session-id <newSID> [--fork-session]:
+		//   - fork=true  → --fork-session on, child executes in a fresh JSONL
+		//     session derived from the parent's conversation
+		//   - fork=false → child reuses parent.SessionID via --resume (no
+		//     --fork-session), continuing the same JSONL in place
+		//   - freshSession/bare → no --resume; newSID is sent as --session-id
+		//     so the CLI starts a fresh conversation keyed by the id we
+		//     already persisted to sub_tasks.session_id — the JSONL lands
+		//     under newSID and a later --resume <newSID> finds it.
+		//   - bare=true → same argv shape as freshSession, but SystemPrompt=""
+		//     so the CLI uses its built-in defaults (no role persona).
+		SessionID:    sessionIDForCLI,
+		Resume:       resumeFlag,
+		Fork:         forkFor,
+		ForkSessionID: newSID,
+		ExtraEnv:     credEnv, // HTTPS git creds + committer identity
+		IdleTimeout:  subtaskIdleTimeout(), // SSE-activity based timeout: any stdout line resets the rolling idle timer, so a long-running tool call (npm install, go build, etc.) survives as long as it keeps emitting output. NOVA_SUBTASK_IDLE_TIMEOUT (default 30m).
+	})
+	// Hand the subprocess + cancel to the JobStore so StopSubTask can SIGTERM
+	// it (gateway's exec.CommandContext chains SIGTERM → WaitDelay 5s →
+	// SIGKILL). Must happen BEFORE `defer cancel()` so Stop can fire between
+	// here and the deferred cleanup.
+	job.SetCmd(cmd, cancel)
+	defer cancel()
+	// v0.5.x: phase tracker sink. nil unless the row is manual-triggered
+	// (phaseEnabled gate). The closure also streams SSE markers + DB writes
+	// synchronously inside the stream loop — fine because tracker.feed is
+	// O(n) in delta length and the writes are cheap single-row UPDATEs.
+	var phaseSinkFn func(string)
+	if tracker != nil {
+		phaseSinkFn = func(delta string) {
+			tracker.feed(delta,
+				func(prevPhase, markdown string) {
+					// Live-flush the just-closed buffer to DB so a refresh
+					// mid-run already shows the previous phase's content.
+					if perr := r.subTaskSvc.UpdatePhaseOutput(st.ID, prevPhase, markdown); perr != nil {
+						log.Printf("[sub-task] phase-flush %s for %s: %v", prevPhase, st.ID, perr)
+					}
+					job.Append(store.LogLine{Type: logTypePhaseSection, Phase: prevPhase, Content: markdown})
+				},
+				func(newPhase string) {
+					job.Append(store.LogLine{Type: "phase", Content: phaseLabelFor(newPhase)})
+				},
+			)
+		}
+	}
+	return runClaudeStream(jobSink{job}, cmd, "sub-task", subUsage, phaseSinkFn, hb, defaultSubTaskToolResultMaxBytes, codingStallTimeout)
+}
+
+// staleSourceCandidates builds the fallback chain of source session IDs to
+// try when the primary source's JSONL is missing on disk.
+//
+//   - index 0: sourceSID — the caller's primary source (most context)
+//   - index 1: parentSourceSID — the parent sub-task's own source; only
+//     populated for AdjustSubTask / RedoSubTask / ContinueSubTask children.
+//     StartSubTask and orchestrated children pass "".
+//   - index 2: reqCodingSID — the requirement's main coding session
+//     (requirements.coding_session_id).
+//
+// Returns de-duplicated, non-empty entries. Does NOT walk to
+// req.DesignSessionID — same scope as subTaskSourceSID today. The
+// fork=false (ContinueSubTask) path bypasses this chain entirely per the
+// 2026-09-17 user decision to keep stale-session hard-fail semantics for
+// --resume-in-place.
+func staleSourceCandidates(sourceSID, parentSourceSID, reqCodingSID string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, sid := range []string{sourceSID, parentSourceSID, reqCodingSID} {
+		if sid == "" {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+		out = append(out, sid)
+	}
+	return out
+}
+
+// finishSubTask persists the terminal state shared by the local and remote
+// sub-task paths: map the three failure shapes onto an error artifact, or
+// record the result + token usage + cost, then finish the job.
+//
+// Stop reconciliation: if StopSubTask already flipped this row to
+// SubTaskStatusStopped (e.g. cancel landed while the goroutine was still
+// streaming events), MarkStopped has prepended the "⏹ 用户中止于 …" banner
+// to the artifact. We must NOT clobber that banner with the claude
+// finalResult (or a generic error), and we must NOT reset status away from
+// "stopped". Instead we just stamp token / cost / duration / completed_at /
+// model via UpdateRunStatsOnStop so the dashboard still sees the resolved
+// usage numbers, and finish the JobStore job so SSE subscribers unblock.
+// saveThinking persists the captured reasoning for manual sub-tasks. Failure
+// is logged only — it must never affect the status already written.
+func (r *SubTaskRunner) saveThinking(st *model.SubTask, out claudeStreamOutcome) {
+	if out.thinking == "" || !phaseEnabledForSource(st.Source) {
+		return
+	}
+	if err := r.subTaskSvc.SaveThinking(st.ID, out.thinking); err != nil {
+		log.Printf("[sub-task] failed to persist thinking for %s: %v", st.ID, err)
+	}
+}
+
+func (r *SubTaskRunner) finishSubTask(st *model.SubTask, job *store.Job, out claudeStreamOutcome, modelName string, startTime time.Time, phaseTrack *phaseTracker) {
+	tokens := model.SubTaskTokens{
+		Input:         out.lastUsage.InputTokens,
+		Output:        out.lastUsage.OutputTokens,
+		CacheCreation: out.lastUsage.CacheCreationTokens,
+		CacheRead:     out.lastUsage.CacheReadTokens,
+	}
+	costCents := computeSubTaskCostCents(modelName, tokens, r.claudeCfg)
+
+	// Stop-reconciliation short-circuit. Re-read the row to catch the
+	// (unlikely) race where StopSubTask's MarkStopped landed AFTER Run's
+	// deferred snapshot but BEFORE we reach this Finish call. Get is the
+	// safest helper here — it doesn't take a connection-pool slot the way a
+	// raw QueryRow would, and SubTaskService already owns the column list.
+	if cur, gerr := r.subTaskSvc.Get(st.ID); gerr == nil && cur.Status == model.SubTaskStatusStopped {
+		job.Append(store.LogLine{Type: "done", Content: "⏹ 子任务已被用户中止，跳过 artifact 写入"})
+		// Manual sub-task path: orchestration self-heal doesn't apply
+		// (batch_id='') so the session-id guard is unnecessary; pass "" to
+		// keep the legacy unconditional-write behavior.
+		if perr := r.subTaskSvc.UpdateRunStatsOnStop(st.ID, "", modelName, tokens, costCents, startTime); perr != nil {
+			log.Printf("[sub-task] failed to persist run-stats-on-stop for %s: %v", st.ID, perr)
+		}
+		r.saveThinking(st, out)
+		job.Finish(0, store.JobDone)
+		log.Printf("[sub-task] job %s already stopped for %s, kept stopped artifact", job.ID, st.ID)
+		return
+	}
+
+	finalStatus := model.SubTaskStatusDone
+	var artifactBody string
+	switch {
+	case out.staleSession:
+		finalStatus = model.SubTaskStatusError
+		// Three-way diagnostic split for "源会话已失效". The legacy
+		// generic wording stays the default fallback (and keeps the
+		// literal substring "session 文件不存在" that existing log-grep
+		// alerts key off). The three side-specific messages are
+		// strictly additions — a downstream monitor that only greps
+		// for the substring still matches.
+		switch out.SessionFileMissingSide {
+		case "remote":
+			artifactBody = "❌ 远端 Agent 服务器上找不到源会话文件（上行失败 / 文件被清理）。建议：1) 重新发起 coding；2) 勾选「新会话（含需求上下文）」；3) 到「设置 → Agent 服务器 → 安装依赖」复检。"
+		case "local":
+			artifactBody = "❌ 本地 Claude 会话目录中找不到源会话文件。建议：1) 重新发起 coding；2) 勾选「新会话（含需求上下文）」。"
+		case "sync-failed":
+			artifactBody = "❌ 会话文件 SFTP 同步失败。建议：1) 重试；2) 检查 Agent 服务器磁盘与 ~/.claude/projects/ 写权限；3) 勾选「新会话（含需求上下文）」。"
+		default:
+			artifactBody = "❌ 源会话已失效（session 文件不存在），请重新发起 coding 后再试。"
+		}
+		job.Append(store.LogLine{Type: "error", Content: artifactBody})
+	case out.errMsg != "":
+		finalStatus = model.SubTaskStatusError
+		artifactBody = "❌ " + out.errMsg
+		job.Append(store.LogLine{Type: "error", Content: artifactBody})
+		if out.IdleTimeoutHit {
+			// v0.5.x: rolling idle ctx fired (streamEventCount > 0, then SIGKILL).
+			// Distinct from "stalled" so the UI / batch retries can choose
+			// between resuming (idle) and investigating the proxy (stalled).
+			job.SetErrorKind("idle-timeout")
+		} else if out.stalledByWatchdog != nil && out.stalledByWatchdog.Load() {
+			job.SetErrorKind("stalled")
+		}
+	case out.finalResult == "":
+		finalStatus = model.SubTaskStatusError
+		artifactBody = "❌ Claude 未返回结果，请重试"
+		job.Append(store.LogLine{Type: "error", Content: artifactBody})
+	default:
+		job.Append(store.LogLine{Type: "result", Content: strings.TrimSpace(out.finalResult)})
+		artifactBody = out.finalResult
+		// push_pr 子任务的 prompt 只覆盖 git push + gh/glab/tea pr create,
+		// Claude 的 finalResult 里基本只有 PR/MR 链接是 http(s) URL。emit 一个
+		// 独立的 pr_link 事件让前端的 applyMergeSignals 能识别,同时把 URL
+		// 追加到 artifact body 末尾(appendPRLineToBody 在 URL 已被 Claude 粘贴
+		// 时跳过,避免重复),让 SubTaskPanel 的 MarkdownRender 正文里始终可见。
+		if st.Source == model.SubTaskSourcePushPR {
+			if u := extractPRURL(out.finalResult); u != "" {
+				job.Append(store.LogLine{Type: "pr_link", Content: u})
+				artifactBody = appendPRLineToBody(artifactBody, u)
+			}
+		}
+	}
+	job.Append(store.LogLine{Type: "done", Content: "✅ 子任务完成！"})
+
+	artifact := buildSubTaskArtifact(st, modelName, artifactBody, time.Now())
+	// v0.5.x: 三阶段落库分支。仅手动触发且 tracker 走过 phase 路径时，
+	// 调 FinishWithPhases 一次性写齐 4 列；其它路径继续走 Finish 保持行为不变。
+	// phase_emitted 也只在这里被写为 1——StartSubTask / Adjust / Redo / Continue
+	// 都走这条分支；auto / push_pr 路径上的 Finish 不动这列。
+	usePhaseFinish := phaseEnabledForSource(st.Source) && phaseTrack != nil
+	understanding, implementation, summary, phaseEmitted := func() (string, string, string, bool) {
+		if phaseTrack == nil {
+			return "", "", "", false
+		}
+		u, i, s, e := phaseTrack.flushBuffers()
+		return u, i, s, e
+	}()
+	if usePhaseFinish && phaseEmitted {
+		if perr := r.subTaskSvc.FinishWithPhases(
+			st.ID, finalStatus, artifact,
+			struct{ Understanding, Implementation, Summary string }{understanding, implementation, summary},
+			modelName, tokens, costCents, startTime, "",
+		); perr != nil {
+			log.Printf("[sub-task] failed to persist finish-with-phases for %s: %v", st.ID, perr)
+			// Fallback to legacy Finish so the row isn't left stuck in 'running'.
+			if perr2 := r.subTaskSvc.Finish(st.ID, finalStatus, artifact, modelName, tokens, costCents, startTime); perr2 != nil {
+				log.Printf("[sub-task] failed to persist fallback Finish for %s: %v", st.ID, perr2)
+			}
+		}
+	} else {
+		if perr := r.subTaskSvc.Finish(st.ID, finalStatus, artifact, modelName, tokens, costCents, startTime); perr != nil {
+			log.Printf("[sub-task] failed to persist finish for %s: %v", st.ID, perr)
+		}
+	}
+	r.saveThinking(st, out)
+	// Best-effort bump parent requirement updated_at on terminal sub-task
+	// transitions (done/error/stopped). A touch failure never blocks the
+	// sub-task lifecycle — the row + job are already persisted above.
+	if r.reqSvc != nil {
+		if perr := r.reqSvc.Touch(st.RequirementID); perr != nil {
+			log.Printf("[sub-task] touch parent %s: %v", st.RequirementID, perr)
+		}
+	}
+	job.Finish(0, store.JobDone)
+	log.Printf("[sub-task] job %s finished for %s status=%s", job.ID, st.ID, finalStatus)
+}
+
+// roleConfig loads a role's system prompt + model + the Claude config the
+// role is bound to (so the sub-task executor can run against the role's
+// chosen gateway, not just the global active one). On miss it returns
+// empty strings so a broken role config never blocks the sub-task.
+func (r *SubTaskRunner) roleConfig(key string) (systemPrompt, model, configID string) {
+	if r.roleSvc == nil {
+		return "", "", ""
+	}
+	rr, err := r.roleSvc.GetByKey(key)
+	if err != nil {
+		log.Printf("[sub-task] role %q not found, using CLI defaults: %v", key, err)
+		return "", "", ""
+	}
+	cfg, _ := r.claudeCfg.ResolveRoleConfig(rr)
+	cid := ""
+	if cfg != nil {
+		cid = cfg.ID
+	}
+	return rr.SystemPrompt, rr.Model, cid
+}
+
+// usageCtxFor builds a usageCtx for one sub-task claude invocation. Mirrors
+// WizardHandler.usageCtxFor but takes the runner's deps directly.
+func (r *SubTaskRunner) usageCtxFor(step, requirementID, projectID, jobID, model, meta, summary string) *usageCtx {
+	configID, currency := activeConfigMetaFor(r.claudeCfg)
+	return &usageCtx{
+		Rec:            r.usageSvc,
+		RequirementID:  requirementID,
+		ProjectID:      projectID,
+		JobID:          jobID,
+		Step:           step,
+		Model:          model,
+		ClaudeConfigID: configID,
+		Currency:       currency,
+		Meta:           meta,
+		Summary:        summary,
+	}
+}
+
+// usageCtxForConfig is usageCtxFor with the sub-task's RESOLVED config id (the
+// inherited / picked one, which is often not the global active config). Same
+// rationale as WizardHandler.usageCtxForConfig: the token_usage row must name
+// the config that actually served the run, otherwise the requirement's usage
+// table shows the active config next to a model it doesn't offer and the
+// per-config cost rollups land on the wrong row.
+func (r *SubTaskRunner) usageCtxForConfig(step, requirementID, projectID, jobID, model, meta, summary, resolvedConfigID string) *usageCtx {
+	ctx := r.usageCtxFor(step, requirementID, projectID, jobID, model, meta, summary)
+	if resolvedConfigID != "" && r.claudeCfg != nil {
+		ctx.ClaudeConfigID = resolvedConfigID
+		if c, err := r.claudeCfg.Get(resolvedConfigID); err == nil && c != nil {
+			ctx.Currency = c.Currency
+		}
+	}
+	return ctx
+}
+
+// mentionedSkills parses @slug mentions from text and returns the matching
+// skill rows. Same as WizardHandler.mentionedSkills but operates on the
+// runner's skillSvc so the runner stays decoupled from WizardHandler.
+func (r *SubTaskRunner) mentionedSkills(text string) []llm.MentionedSkill {
+	if r.skillSvc == nil {
+		return nil
+	}
+	slugs := parseAtMentions(text)
+	if len(slugs) == 0 {
+		return nil
+	}
+	rows, _ := r.skillSvc.SkillsBySlug(slugs)
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]llm.MentionedSkill, 0, len(rows))
+	for _, x := range rows {
+		out = append(out, llm.MentionedSkill{Slug: x.Slug, Description: x.Description, Content: x.Content})
+	}
+	return out
+}
+
+// activeConfigMetaFor is a free-function equivalent of the per-handler
+// activeConfigMeta methods. Returns the active claude config's id + currency;
+// empty on no config / any lookup error so a pricing gap never blocks a
+// sub-task run.
+func activeConfigMetaFor(claudeCfg *service.ClaudeConfigService) (id, currency string) {
+	if claudeCfg == nil {
+		return "", ""
+	}
+	c, err := claudeCfg.ActiveConfig()
+	if err != nil || c == nil {
+		return "", ""
+	}
+	return c.ID, c.Currency
+}
+
+// subtaskIdleTimeout is the rolling-window size: a sub-task whose stdout goes
+// idle for this duration has its rolling ctx cancelled (and is therefore
+// surfaced as error_kind="idle-timeout" rather than "stalled"). Defaults to
+// 30m; tunable via NOVA_SUBTASK_IDLE_TIMEOUT. Long-running tool calls
+// (npm install, go build, etc.) can survive as long as they keep emitting
+// stdout.
+func subtaskIdleTimeout() time.Duration {
+	const def = 30 * time.Minute
+	raw := os.Getenv("NOVA_SUBTASK_IDLE_TIMEOUT")
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	return def
+}

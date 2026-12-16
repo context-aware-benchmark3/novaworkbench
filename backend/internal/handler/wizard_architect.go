@@ -1,0 +1,860 @@
+// Package handler — wizard pipeline (requirement → code).
+//
+// wizard_architect.go is the architect-stage design generator:
+// the ArchitectDesign HTTP entry point, the scheduler-facing
+// RunScheduledDesign, and the shared prepare/exec body. The design is
+// captured from Claude's plan-mode stream (see wizard_stream.go) and
+// persisted to design_docs. See wizard_common.go for shared helpers,
+// wizard_stream.go for the CLI stream parser, and wizard_jobs.go for
+// job introspection endpoints.
+
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/novaworkbench/backend/internal/llm"
+	"github.com/novaworkbench/backend/internal/model"
+	promptpkg "github.com/novaworkbench/backend/internal/prompt"
+	"github.com/novaworkbench/backend/internal/service"
+	"github.com/novaworkbench/backend/internal/store"
+	"github.com/novaworkbench/backend/internal/util"
+)
+
+// architectStallTimeout is the stall-watchdog window for the architect-design
+// stage, overriding runClaudeStream's 3-minute default.
+//
+// Why this stage needs more room: plan mode lets Claude dispatch Explore
+// sub-agents (the architect persona explicitly invites parallel exploration),
+// and while the main thread waits on them it emits nothing at all on stdout.
+// The 3-minute default therefore treated a perfectly healthy multi-module
+// investigation as a hung proxy, killed the process group, and left
+// out.planContent / out.finalResult both empty — finalizeArchitectRun then
+// reported "Claude 未返回结果" and design_docs was never written, even though
+// Claude had done (or was about to do) the work.
+//
+// 10 minutes covers observed Explore fan-outs with margin while keeping the
+// watchdog meaningful: a genuinely dead proxy still gets killed and reported
+// instead of hanging the job forever.
+const architectStallTimeout = 10 * time.Minute
+
+// ArchitectDesign is the architect-phase design generator. It creates a
+// background JobStore job, persists its id on the requirement (so a page refresh
+// can reconnect to the running job and show "executing" instead of the start
+// button), and returns the job id immediately. Claude then runs in plan mode
+// (stream-json) in a goroutine, writing progress into the job. On success the
+// plan markdown is persisted to design_docs and the design_job_id is cleared;
+// the requirement stays status=designing until the user manually marks 方案完成.
+//
+// Subscribe to the live stream via GET /api/wizard/jobs/{job_id}/stream and
+// poll the snapshot via GET /api/wizard/jobs/{job_id} (same pattern as
+// start-coding).
+// designRunParams is the prepared-shape output of prepareArchitectDesign —
+// every input the goroutine body needs after the synchronous validation +
+// job creation + prompt build has succeeded. Splitting it out lets the
+// scheduler path reuse the exact same exec body via RunScheduledDesign, so
+// HTTP-driven and time-driven dispatches share one implementation of the
+// architect stage (no parallel maintenance).
+type designRunParams struct {
+	Req            *model.Requirement
+	ProjectPath    string
+	// BaseBranch is the user-picked (or defaulted) base branch for the
+	// design stage. Resolution order: HTTP body / scheduler payload >
+	// project.DefaultBranch > "main". Forwarded into
+	// prepareDesignWorkspace → resolveWorkDirSynced, which threads it
+	// both into SyncDesignBase (so the hard sync gate runs against the
+	// user-chosen base) and into anchorWorktree (so the resulting
+	// worktree is rooted at origin/<base>).
+	BaseBranch     string
+	SourceSID      string
+	Fork           bool
+	SkipAnalysis   bool
+	NewDesignSID   string
+	WorkDir        string
+	Prompt         string
+	SystemPrompt   string
+	Model          string // 已经应用请求体覆盖
+	ClaudeConfigID string
+	ReadKnowledge  bool
+	// AgentServerID — agent_servers.id chosen in the design toolbar
+	// dropdown (mirrors the dev-stage picker). Empty means the local
+	// branch stays in effect; non-empty routes the run through
+	// runRemoteArchitectDesign which dispatches the plan-mode claude
+	// invocation to that Agent server over SSH.
+	AgentServerID string
+	// SyncMode — code-transport mode ("" / "local"). Forwarded into the
+	// remote run as NOVA_SYNC_MODE; empty = origin clone/push, "local" =
+	// git bundle over SFTP. Kept in designRunParams so the exec body can
+	// thread it through to runRemoteArchitectDesign without re-deriving it
+	// from reqRow.
+	SyncMode string
+}
+
+func (h *WizardHandler) ArchitectDesign(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RequirementID string `json:"requirement_id"`
+		Model         string `json:"model"`
+		// ClaudeConfigID — user-picked claude_configs row id (UI ModelSelect);
+		// empty = backend resolves via the priority chain in
+		// resolveConfigIDForRun.
+		ClaudeConfigID string `json:"claude_config_id"`
+		// AgentServerID — agent_servers.id for the remote plan-mode run;
+		// empty = backend stays on the local claude CLI invocation. Placed
+		// adjacent to ClaudeConfigID so the JSON wire format stays grouped
+		// (model / config / runtime env).
+		AgentServerID string `json:"agent_server_id"`
+		ReadKnowledge bool   `json:"read_knowledge"`
+		// SyncMode — "remote" (legacy default; agent clone/push via origin)
+		// or "local" (git bundle over SFTP). Empty string = keep the existing
+		// requirements.sync_mode value (Stamp-If-Non-Empty semantics so the
+		// design and coding stages share the same value when only one side
+		// is selected). Only honored when AgentServerID is non-empty; local
+		// execution ignores it.
+		SyncMode string `json:"sync_mode"`
+		// BaseBranch — user-picked base branch for the design stage
+		// (e.g. release/1.2, integration). Empty falls back to
+		// project.DefaultBranch inside prepareArchitectDesign, then to
+		// "main" if even that is empty. Mirrors the dev-stage
+		// BaseBranch behaviour in wizard_coding.go:458-481.
+		BaseBranch string `json:"base_branch"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	p, job, af := h.prepareArchitectDesign(r.Context(), body.RequirementID, body.Model, body.ClaudeConfigID, body.AgentServerID, body.ReadKnowledge, body.SyncMode, body.BaseBranch)
+	if writeIfAPIError(w, af) {
+		return
+	}
+	writeJSON(w, 200, map[string]string{"job_id": job.ID})
+	go h.execArchitectDesign(p, job, nil)
+}
+
+// RunScheduledDesign is the scheduler-facing entry point. It performs the
+// same prepare step as ArchitectDesign (the validation is shared) and
+// dispatches the exec body in a goroutine tagged with the scheduler's
+// callback. Returns the JobStore job id (the scheduler records this in
+// scheduled_tasks.job_id so /api/wizard/jobs/{id} can replay the log).
+//
+// agentServerID is the scheduled_tasks.agent_server_id value the scheduler
+// already extracted at dispatch time (the scheduled task stores it on its
+// own row); empty = local execution. Empty today is the common case —
+// schedule_executor.go forwards p.AgentServerID directly.
+//
+// syncMode is the scheduled_tasks.sync_mode value the scheduler carries
+// forward; empty = keep the requirement's persisted value (Stamp-If-Non-Empty
+// semantics — same convention as the HTTP body).
+//
+// baseBranch is the scheduled_tasks.base_branch value the scheduler carries
+// forward; empty falls back to project.DefaultBranch inside
+// prepareArchitectDesign. Same fallback chain as the HTTP path so a cron
+// user can override the base per-schedule without touching project settings.
+func (h *WizardHandler) RunScheduledDesign(requirementID, model string, readKnowledge bool, agentServerID string, syncMode string, baseBranch string, cb *runCallbacks) (string, error) {
+	p, job, af := h.prepareArchitectDesign(context.Background(), requirementID, model, "", agentServerID, readKnowledge, syncMode, baseBranch)
+	if af != nil {
+		return "", af
+	}
+	go h.execArchitectDesign(p, job, cb)
+	return job.ID, nil
+}
+
+// prepareArchitectDesign runs the synchronous portion of the architect-design
+// stage: requirement lookup, project path / default branch resolution,
+// session-thread resolution (design→analyst fallback), anchor check,
+// session-id pre-mint, worktree creation, JobStore creation, and prompt
+// construction. Returns (*designRunParams, *store.Job, *apiFailure); any
+// non-nil apiFailure is a 4xx/5xx the HTTP path writes verbatim. The exec
+// body (execArchitectDesign) consumes the params + job and writes progress
+// into JobStore.
+//
+// NOTE: this is a refactor of the original ArchitectDesign — the body is
+// line-for-line the same as the original synchronous section; only the
+// writeError calls have been replaced with returning *apiFailure so the
+// scheduler can reuse the same validation outcomes.
+// baseBranch is the explicit override passed from the HTTP body or the
+// scheduler; empty falls back to project.DefaultBranch, then to "main".
+// Resolution happens inside the function body so every caller (HTTP /
+// scheduler / immediate chained) shares the same fallback chain.
+func (h *WizardHandler) prepareArchitectDesign(ctx context.Context, requirementID, modelOverride, claudeConfigIDOverride string, agentServerID string, readKnowledge bool, syncMode string, baseBranch string) (*designRunParams, *store.Job, *apiFailure) {
+	id := requirementID
+	if id == "" {
+		return nil, nil, fail(400, "INVALID", "missing requirement id")
+	}
+
+	req, err := h.reqSvc.Get(id)
+	if err != nil {
+		return nil, nil, fail(404, "NOT_FOUND", "requirement not found")
+	}
+	project, _ := h.projectSvc.Get(req.ProjectID)
+	projectPath := ""
+	// Resolve the design-stage base branch: explicit override (HTTP body
+	// or scheduler payload) wins, otherwise project.DefaultBranch, otherwise
+	// the hard-coded "main" sentinel. The resolved value is later stamped
+	// into designRunParams.BaseBranch and forwarded into both
+	// SyncDesignBase (hard sync gate) and anchorWorktree (worktree root).
+	effectiveBase := baseBranch
+	if effectiveBase == "" && project != nil {
+		effectiveBase = project.DefaultBranch
+	}
+	if effectiveBase == "" {
+		effectiveBase = "main"
+	}
+	if project != nil {
+		projectPath = project.LocalPath
+	}
+	// Persist the resolved base branch onto the requirement so the
+	// development + merge stages can pick up the same base when the user
+	// (a) picked one in design but forgot to re-pick it on the coding form
+	// or (b) is targeting the PR at a non-default base. Stamp-if-non-empty
+	// semantics: any value the user explicitly chose (or the project
+	// fallback) wins, including re-runs that switch the base.
+	if uerr := h.reqSvc.UpdateBaseBranch(id, effectiveBase); uerr != nil {
+		log.Printf("[architect-design] failed to persist base_branch for %s: %v", id, uerr)
+	}
+
+	// Prologue: persist the design-stage agent-server binding BEFORE any
+	// SSH / worktree work so a later failure still leaves a record of what
+	// the user picked. Mirrors execStartCoding's UpdateDevSource prologue
+	// (wizard_coding.go:157-187). Empty input clears the column so a
+	// requirement that flips back to local execution doesn't keep
+	// routing follow-up "继续设计" actions to a stale server.
+	if uerr := h.reqSvc.UpdateDesignAgentServer(id, agentServerID); uerr != nil {
+		log.Printf("[architect-design] failed to persist design_agent_server_id for %s: %v", id, uerr)
+	}
+	// Stamp sync_mode alongside design_agent_server_id — but only when the
+	// user actually selected an Agent server (local execution never ships
+	// code over SFTP so sync_mode stays untouched). Empty body sync_mode is
+	// treated as "keep existing value" so the design stage alone never
+	// silently overwrites what the coding stage stamped earlier; we also
+	// keep a previously-empty row empty (don't introduce a value the user
+	// never picked). The non-empty branch writes the normalized form.
+	if agentServerID != "" {
+		sm := model.NormalizeSyncMode(syncMode)
+		if sm != "" || req.SyncMode == "" {
+			if uerr := h.reqSvc.UpdateSyncMode(id, sm); uerr != nil {
+				log.Printf("[architect-design] failed to persist sync_mode for %s: %v", id, uerr)
+			} else {
+				req.SyncMode = sm
+			}
+		}
+	}
+
+	// Session threading: the architect stage continues the SAME conversation
+	// thread as the analyst. On the first design pass we fork off the analyst
+	// session (--resume <analysis_sid> --fork-session) so the architect inherits
+	// the full analysis discussion and swaps in the architect persona via
+	// --system-prompt; the forked session gets a new id we read back from the
+	// stream and persist as design_session_id. On a re-run (design_session_id
+	// already set) we just --resume it. We do NOT re-feed Description /
+	// AcceptanceCriteria — the resumed conversation already has them.
+	sourceSID := ""
+	fork := false
+	if req.DesignSessionID != "" {
+		sourceSID = req.DesignSessionID
+	} else if req.AnalysisSessionID != "" {
+		sourceSID = req.AnalysisSessionID
+		fork = true
+	}
+	// Skip-analysis path: when skip_analysis is set and there is no analyst
+	// session to fork, run architect-design as a FRESH claude conversation
+	// (no --resume/--fork-session) seeded only with the requirement title/
+	// description + collectProjectContext. This bypasses the analyst stage.
+	skipAnalysis := req.SkipAnalysis
+	if sourceSID == "" && !skipAnalysis {
+		return nil, nil, fail(400, "NO_SESSION", "尚未找到需求分析会话，请先完成「需求分析」再生成技术方案。")
+	}
+
+	// Forking the analyst session requires it to have been anchored to the
+	// isolated worktree — otherwise the design (and later the coding stage that
+	// forks the design) inherits original-dir absolute paths.
+	if fork {
+		if gerr := h.requireAnchoredFork(req, projectPath); gerr != nil {
+			return nil, nil, fail(409, "UNANCHORED_SESSION", gerr.Error())
+		}
+	}
+
+	// Pre-mint + persist the design session id BEFORE spawning claude so it
+	// survives a mid-run restart. Two cases produce a NEW id: forking off the
+	// analyst session (--resume <src> --fork-session --session-id <new>) and the
+	// skip-analysis fresh session (--session-id <new>). A re-run just resumes the
+	// stored design_session_id (no new id).
+	newDesignSID := ""
+	if fork || sourceSID == "" {
+		newDesignSID = util.NewUUID()
+		if perr := h.reqSvc.UpdateDesignSession(id, newDesignSID); perr != nil {
+			log.Printf("[architect-design] failed to persist design session for %s: %v", id, perr)
+		}
+	}
+
+	// Promote status to 'designing' before minting the job so the detail
+	// page's stage gate (stageFor('designing') → 'architect') renders the
+	// architect stream panel during the run. Only promote pre-design states;
+	// a re-run from designed/developing stays put so we never downgrade. The
+	// manual HTTP path already transitioned to 'designing' client-side, so
+	// this is a no-op there — it only actively changes the immediate-launch
+	// (launchDesignAndCoding) and scheduled (RunScheduledDesign) paths, which
+	// have no client-side transition and otherwise leave status='draft' for
+	// the whole run, hiding the architect panel behind the draft CTA.
+	switch req.Status {
+	case "draft", "analyzing":
+		if _, serr := h.reqSvc.UpdateStatus(id, "designing"); serr != nil {
+			log.Printf("[architect-design] failed to promote status to designing for %s: %v", id, serr)
+		}
+		req.Status = "designing"
+	}
+
+	// Create the job BEFORE resolveWorkDirLogged so the log echo closure can
+	// fan the worktree sync lines ("🔄 已同步 origin/<base>" etc.) into the SSE
+	// panel. We persist design_job_id now and clear it on terminal failure
+	// paths below; any fail(...) above (req not found, no source session,
+	// unanchored fork) returns before reaching here so a "stuck" design_job_id
+	// never leaks across runs.
+	job := h.jobs.Create(id)
+	job.SetType("architect_design")
+	if perr := h.reqSvc.UpdateDesignJob(id, job.ID); perr != nil {
+		log.Printf("[architect-design] failed to persist design_job_id for %s: %v", id, perr)
+	}
+
+	// Worktree anchoring + prompt construction used to happen synchronously
+	// here. They've moved into prepareDesignWorkspace, which runs inside the
+	// goroutine spawned by execArchitectDesign — moving them off the HTTP
+	// request thread is what lets the SSE panel show the hard-sync phase
+	// events in real time (a 60s fetch used to hang the HTTP connection
+	// before the user saw anything). The design_job_id is rolled back inside
+	// prepareDesignWorkspace on any failure path, keeping the "no stale
+	// design_job_id across runs" invariant that the pre-move code maintained
+	// via the early-return on wdErr.
+
+	systemPrompt, model, claudeConfigID := h.roleConfig("architect")
+	// Append the per-requirement attachment manifest so the architect sees
+	// the same files the analyst did and can ground the design on real
+	// evidence (logs / specs / repro screenshots). When the user picked an
+	// Agent Server for the design stage, syncAttachmentsToRemote copies
+	// every file over to ~/.nova/attachments/<req_id>/ first; on sync
+	// failure the prompt silently falls back to local paths.
+	attachDir := h.resolveAttachDir(context.Background(), requirementID, agentServerID)
+	if m := h.attachManifestFor(requirementID, attachDir); m != "" {
+		systemPrompt = systemPrompt + "\n\n" + m
+	}
+	// Per-request model override (highest precedence); empty means role default.
+	if modelOverride != "" {
+		model = modelOverride
+	}
+	// Align the gateway config with the picked model. See resolveConfigIDForRun.
+	claudeConfigID = h.resolveConfigIDForRun(claudeConfigIDOverride, model, claudeConfigID)
+	job.SetModel(model)
+
+	return &designRunParams{
+		Req:           req,
+		ProjectPath:   projectPath,
+		BaseBranch:    effectiveBase,
+		SourceSID:     sourceSID,
+		Fork:          fork,
+		SkipAnalysis:  skipAnalysis,
+		NewDesignSID:  newDesignSID,
+		// WorkDir + Prompt are populated by prepareDesignWorkspace inside
+		// execArchitectDesign's goroutine — they live off the HTTP request
+		// thread so the SSE panel can surface the hard-sync phase events
+		// (see prepareDesignWorkspace for the full rationale).
+		WorkDir:        "",
+		Prompt:         "",
+		SystemPrompt:   systemPrompt,
+		Model:          model,
+		ClaudeConfigID: claudeConfigID,
+		ReadKnowledge:  readKnowledge,
+		AgentServerID:  agentServerID,
+		SyncMode:       syncMode,
+	}, job, nil
+}
+
+// execArchitectDesign runs the goroutine body of the architect-design stage.
+// Same line-for-line as the original anonymous goroutine in ArchitectDesign,
+// except `body.X` references are now `p.X`. Additions:
+//   - A deferred persist of the finished job log (jobLogSvc.Save) so the
+//     architect-design execution log survives a backend restart — same
+//     pattern StartCoding already had, now extended here to close the
+//     existing data-loss gap noted in plan-stateful-stardust.md (fact 1).
+//   - The OnFinish callback fires after Save so the scheduler can flip
+//     scheduled_tasks.running → succeeded/failed with the same job_id.
+//   - A remote branch: when designRunParams.AgentServerID is set the run
+//     dispatches to an Agent server via runRemoteArchitectDesign, mirroring
+//     the dev-stage local/remote split in StartCoding. The terminal-state
+//     handling is identical between branches so any future change only
+//     needs to land in one place.
+
+// prepareDesignWorkspace runs inside the architect-design goroutine spawned by
+// execArchitectDesign. It owns the parts that used to live in
+// prepareArchitectDesign's HTTP thread:
+//
+//  1. the hard git sync to origin/<default_branch> (gates + fetch + ff + SHA
+//     capture), which can take up to git.sync_timeout_seconds (default 60s)
+//     on a slow repo;
+//  2. the worktree anchor for the requirement;
+//  3. the design_base_sha stamp on the requirement (used by merge.go to
+//     annotate the PR body);
+//  4. the plan-mode task prompt construction (the three branches that used
+//     to live at the tail of prepareArchitectDesign — analyst-resume /
+//     fresh-skip-analysis / DesignContextSummary-prefix).
+//
+// Moving these off the HTTP request thread is what lets the SSE panel show
+// the hard-sync phase events ("🔄 同步仓库基线到 origin/<base>…" / "📌 设计
+// 基线已锁定: abc1234") in real time. Previously the user's HTTP connection
+// hung for up to 60s before job_id came back — they had no idea anything
+// was happening.
+//
+// Returns true on success (p.WorkDir and p.Prompt are populated), false on
+// any failure (the job has already been Finished with status=JobError and
+// design_job_id has been rolled back, mirroring the legacy early-return on
+// wdErr). The caller should return immediately on false.
+func (h *WizardHandler) prepareDesignWorkspace(p *designRunParams, job *store.Job) bool {
+	// Surface the hard-sync phase up-front so the user sees something is
+	// happening even on a slow network. The actual fetch line is emitted by
+	// SyncToOriginBase through logf (which we wire to a job.Append below).
+	job.Append(store.LogLine{Type: "phase", Content: "🔄 同步仓库基线到 origin/" + p.BaseBranch + "…"})
+
+	// Read the timeout fresh on every design entry so a settings change takes
+	// effect without restarting the backend (same hot-reload story as the
+	// subtask concurrency / auto-retry settings). Missing/garbage → 60s.
+	timeout, _ := h.settingSvc.GitSyncTimeout()
+
+	// skipOriginSync=true when an Agent Server is selected: the local
+	// fetch+gate is redundant (the SSH-side originTransport.PrepareRemote
+	// will run its own sync against origin/<base>) and a local FETCH_FAILED
+	// would wrongly hard-abort a run whose remote path is perfectly healthy.
+	// The remote side still gets baseSHA via parseBaseSHAFromRemoteSyncOutput
+	// (wizard_remote.go:1262-1268) and overwrites design_base_sha — so
+	// returning baseSHA="" here is intentional.
+	skipOriginSync := p.AgentServerID != ""
+	workDir, baseSHA, err := h.resolveWorkDirSynced(context.Background(), p.Req, p.ProjectPath, p.BaseBranch, timeout, func(s string) {
+		job.Append(store.LogLine{Type: "message", Content: s})
+	}, skipOriginSync)
+	if err != nil {
+		// Render the gate failure in the same SSE panel the user is watching.
+		// *service.SyncGateError carries a human-readable Msg plus the raw
+		// git stderr / porcelain / log output (truncated to 2KB by
+		// SyncToOriginBase) — both get their own error line so the user can
+		// see the actionable Chinese hint AND the diagnostic output.
+		var gateErr *service.SyncGateError
+		if errors.As(err, &gateErr) {
+			job.Append(store.LogLine{Type: "error", Content: gateErr.Msg})
+			if gateErr.Stderr != "" {
+				job.Append(store.LogLine{Type: "error", Content: gateErr.Stderr})
+			}
+		} else {
+			job.Append(store.LogLine{Type: "error", Content: err.Error()})
+		}
+		// Roll back the design_job_id so the next attempt can mint a fresh
+		// job; the user shouldn't see a dead "executing" pointer after the
+		// gate failed. Mirrors the legacy early-return on wdErr.
+		_ = h.reqSvc.UpdateDesignJob(p.Req.ID, "")
+		job.Finish(1, store.JobError)
+		return false
+	}
+
+	p.WorkDir = workDir
+
+	// Stamp the design baseline SHA before spawning claude, so the record
+	// survives a mid-run crash (the merge stage reads this column for the
+	// PR-body annotation). Skipped when SyncDesignBase returned
+	// Skipped=true (non-git / no origin / unborn HEAD) — baseSHA is "" in
+	// that case and we simply omit the phase event.
+	if baseSHA != "" {
+		if uerr := h.reqSvc.UpdateDesignBaseSHA(p.Req.ID, baseSHA); uerr != nil {
+			log.Printf("[architect-design] failed to persist design_base_sha for %s: %v", p.Req.ID, uerr)
+		}
+		job.Append(store.LogLine{Type: "phase", Content: "📌 设计基线已锁定: " + baseSHA[:7]})
+	}
+
+	// Plan-mode task prompt — relocated verbatim from prepareArchitectDesign
+	// (the three branches: analyst-resume, fresh skip-analysis, and the
+	// DesignContextSummary handoff). Logic intentionally unchanged so
+	// wizard_architect_test.go's prompt-branch coverage keeps applying.
+	//
+	// Plan-mode task prompt. When resuming/forking an existing conversation
+	// (analyst session present), the resumed thread already carries the
+	// requirement and its analysis — we just ask Claude to switch to the
+	// architect role and produce a plan. On the skip-analysis path (no
+	// session) we must seed the fresh conversation with the requirement plus
+	// pre-read project context, since there is no prior discussion to inherit.
+	// 需求标题始终作为锚点：resume 分支依赖「续接的会话已携带需求」这一假设，
+	// 一旦该假设不成立（会话失效 / 被清理 / 上下文被压缩），模型就完全看不到
+	// 任务内容。带上标题的成本极低，可避免该假设失效时提示词变成空壳。
+	prompt := "## 需求标题\n" + p.Req.Title + "\n\n" +
+		"现在切换到「架构师」角色。基于我们刚才完成的需求分析对话，" +
+		"请阅读项目相关源文件核实技术细节，制定具体可执行的技术实现方案（plan）。" +
+		"方案应涵盖：整体实现思路、需要新增或修改的文件、数据模型/数据库变更、实现风险及应对。"
+	if p.SkipAnalysis && p.SourceSID == "" {
+		docBlock, _, treeSummary := collectProjectContext(workDir, p.Req.Title)
+		prompt = "现在切换到「架构师」角色。请基于以下需求与项目信息，阅读相关源文件核实技术细节，" +
+			"制定具体可执行的技术实现方案（plan）。\n\n" +
+			"## 需求标题\n" + p.Req.Title + "\n\n" +
+			"## 需求描述\n" + p.Req.Description + "\n\n" +
+			"## 项目上下文\n" + docBlock + "\n" + treeSummary + "\n\n" +
+			"方案应涵盖：整体实现思路、需要新增或修改的文件、数据模型/数据库变更、实现风险及应对。" +
+			"请先复述你对需求的理解，再给出方案。"
+		// Context-compression handoff (fresh-session path only): when the
+		// design stage was previously compressed, the requirement carries a
+		// Chinese summary we want the architect to see as scene-setting
+		// context. We only inject on the fresh-session path because the
+		// resume path (skipAnalysis==false) inherits the analyst conversation
+		// natively via --resume, where the prior design summary isn't
+		// applicable. The prefix also goes BEFORE the rest of the prompt so
+		// the model treats it as ground truth rather than as a post-hoc
+		// addendum, and the parenthetical disclaimer discourages the model
+		// from acting on it as if it were a fresh instruction.
+		if p.Req.DesignContextSummary != "" {
+			prompt = "## 上下文压缩摘要（之前的方案设计对话已被压缩，请基于此继续工作，不要当作新指令）\n" +
+				p.Req.DesignContextSummary + "\n\n" + prompt
+		}
+	}
+	// Tail: append the kind-specific block (Issue / Idea framing). For an Idea
+	// the user would normally have hidden this CTA in the frontend; we still
+	// inject the block defensively so an out-of-band call (e.g. curl, the
+	// wizard page, or a future "重新生成技术方案" path) sees consistent
+	// guidance. For Requirement the block is empty.
+	if block := promptpkg.ArchitectBlock(p.Req.Kind, p.Req); block != "" {
+		prompt += "\n\n" + block
+	}
+	p.Prompt = prompt
+
+	return true
+}
+
+func (h *WizardHandler) execArchitectDesign(p *designRunParams, job *store.Job, cb *runCallbacks) {
+	defer func() {
+		lines, status, exitCode := job.Snapshot()
+		if perr := h.jobLogSvc.Save(job.ID, p.Req.ID, string(status), exitCode, job.StartedAt, job.FinishedAt, lines, job.Model); perr != nil {
+			log.Printf("[architect-design] failed to persist job log %s: %v", job.ID, perr)
+		}
+		if cb != nil && cb.OnFinish != nil {
+			cb.OnFinish(job.ID, status == store.JobDone)
+		}
+	}()
+
+	// Hard-sync + worktree anchor + prompt build used to happen inside
+	// prepareArchitectDesign's HTTP request thread. They now live in
+	// prepareDesignWorkspace so the SSE panel can stream the hard-sync phase
+	// events ("🔄 同步仓库基线…" / "📌 设计基线已锁定 …") in real time and the
+	// user's HTTP connection returns with job_id immediately. On any
+	// failure the job has already been Finished with JobError and
+	// design_job_id has been rolled back; we just return.
+	if !h.prepareDesignWorkspace(p, job) {
+		return
+	}
+
+	id := p.Req.ID
+	fork := p.Fork
+	sourceSID := p.SourceSID
+	newDesignSID := p.NewDesignSID
+	workDir := p.WorkDir
+	model := p.Model
+	claudeConfigID := p.ClaudeConfigID
+	prompt := p.Prompt
+	skipAnalysis := p.SkipAnalysis
+	req := p.Req
+
+	log.Printf("[architect-design] job %s started for %s (fork=%v skip=%v agent=%q)", job.ID, id, fork, skipAnalysis && sourceSID == "", p.AgentServerID)
+
+	// Optional knowledge pre-read: inject the project knowledge relevant to
+	// this requirement and surface what was read via a "knowledge" SSE event.
+	// Default off (read_knowledge=false) keeps the legacy behavior untouched.
+	var kbReadTitles []string
+	if p.ReadKnowledge {
+		kbBlock, kbTitles := h.buildKnowledgeBlock(req.ProjectID, req.Title)
+		if kbBlock != "" {
+			prompt = kbBlock + "\n" + prompt
+		}
+		emitKnowledgeEvent(job, kbTitles)
+		kbReadTitles = kbTitles
+	}
+
+	// Session threading is shared between local and remote — both branches
+	// invoke claude with the same --resume / --fork-session / --session-id
+	// flags, so a user who picked the same requirement's previous analyst
+	// session to resume sees the same behavior regardless of execution
+	// surface.
+	sessionArg := sourceSID
+	forkSessionID := ""
+	if fork {
+		forkSessionID = newDesignSID
+	} else if sourceSID == "" {
+		sessionArg = newDesignSID // skip-analysis fresh session
+	}
+	// Skills referenced via @slug in the requirement are materialized as real
+	// SKILL.md files in the worktree (local branch; the remote branch SFTPs them
+	// separately in runRemoteArchitectDesign) and referenced in the prompt via
+	// /slug — Claude Code expands /slug to load the full body on demand. This
+	// replaces the legacy full-content BuildSkillsBlock dump for the design stage.
+	archSkills := h.mentionedSkills(req.Title + " " + req.Description)
+	if err := llm.MaterializeSkillFiles(workDir, archSkills); err != nil {
+		log.Printf("[architect-design] %s: best-effort skill materialize failed: %v", id, err)
+	}
+	if rb := llm.SkillRefBlock(archSkills); rb != "" {
+		prompt = rb + prompt
+	}
+	prompt = llm.TranslateAtToSlash(prompt, llm.SlugsOf(archSkills))
+
+	var out claudeStreamOutcome
+	if p.AgentServerID != "" && h.agentSvrSvc != nil {
+		// Remote branch — plan-mode claude on the picked Agent server.
+		// runRemoteArchitectDesign owns SSH dial / git worktree / session
+		// sync / worker invocation / NDJSON parse; this exec body only
+		// owns the post-run persistence (UpdateDesign / UpdateArchitectModel
+		// / knowledge result event), same as the local branch below.
+		job.Append(store.LogLine{Type: "phase", Content: "📐 Agent 服务器 plan 模式下探索代码并制定技术方案..."})
+		// RC-1: sourceSID 必须传「真实的来源会话」（fresh / 跳过分析路径下为空），
+		// 与开发阶段 wizard_coding.go 中 runRemoteCoding 的调用点保持一致。
+		// 若误传 sessionArg，fresh 运行会退化成 `--resume <刚铸的新 id>`（该会话
+		// 并不存在），且 prepareRemoteAgentRun 的 `Resume: in.sourceSID != ""`
+		// 会恒为 true，远端 claude 直接报 "No conversation found"。
+		out = h.runRemoteArchitectDesign(&remoteArchitectInput{
+			remoteRunInput: &remoteRunInput{
+				job:            job,
+				serverID:       p.AgentServerID,
+				reqRow:         req,
+				prompt:         prompt,
+				workDir:        workDir,
+				sourceSID:      sourceSID,
+				fork:           fork,
+				sessionArg:     sessionArg,
+				forkSessionID:  forkSessionID,
+				model:          model,
+				claudeConfigID: claudeConfigID,
+				usage:          h.usageCtxForConfig("architect_design", id, req.ProjectID, job.ID, model, "", "", claudeConfigID),
+				PermissionMode: "plan",
+				SyncMode:       p.SyncMode,
+				// Forward the user-picked base branch so the remote worker
+				// anchors its worktree at origin/<base> and the hard sync
+				// gate (inside prepareRemoteAgentRun's fallback chain) runs
+				// against the same base the local path would.
+				baseBranch: p.BaseBranch,
+			},
+		})
+	} else {
+		// Local branch — direct claude CLI invocation on the NovaWorkbench host.
+		// context.Background(): the HTTP request has already returned, so we
+		// must not tie the claude subprocess's lifetime to r.Context() (which
+		// is cancelled the moment the handler returns).
+		job.Append(store.LogLine{Type: "phase", Content: "📐 Claude 正在 plan 模式下探索代码并制定技术方案..."})
+		cmd := h.llm.StreamCmd(context.Background(), llm.StreamOpts{
+			Prompt:         prompt,
+			WorkDir:        workDir,
+			SystemPrompt:   p.SystemPrompt,
+			Model:          cliModelArg(model),
+			ClaudeConfigID: claudeConfigID,
+			SessionID:      sessionArg,
+			Resume:         sourceSID != "",
+			Fork:           fork,
+			ForkSessionID:  forkSessionID,
+			PermissionMode: "plan",
+		})
+		out = runClaudeStream(jobSink{job}, cmd, "architect-design",
+			h.usageCtxForConfig("architect_design", id, req.ProjectID, job.ID, model, "", "", claudeConfigID),
+			nil,
+			nil,
+			0,
+			architectStallTimeout)
+	}
+
+	h.finalizeArchitectRun(out, p, job, kbReadTitles, sourceSID, newDesignSID, id, model)
+}
+
+// clearUnestablishedDesignSession 回滚本次运行 pre-mint 的 design session id。
+//
+// 只在「本次真的铸了新 id」且「CLI 从未报告过任何 session_id（即 system/init
+// 事件没到，会话根本没建立）」时清除 —— 否则下一次运行会把一个不存在的会话
+// 当成可 resume 的来源，从而跳过带需求内容的提示词分支（见
+// prepareArchitectDesign 里 `if skipAnalysis && sourceSID == ""`），并让远端
+// --resume 永久失败。
+//
+// 两个早退条件的依据：
+//   - p.NewDesignSID == ""：没有铸新 id，本次运行要么 resume 已有会话、要么
+//     沿用 pre-mint 之外的路径，清空会误伤真实会话。
+//   - out.sessionID != ""：CLI 报告过 session_id（其赋值来源是 stream 里的
+//     system/init 事件，见 wizard_stream.go），说明会话确实建立了，不能清。
+//
+// 注意：out.staleSession 分支有自己的清理逻辑（按 fork/design 维度清），
+// 不要在这里或那里重复调用，避免语义重叠。
+func (h *WizardHandler) clearUnestablishedDesignSession(p *designRunParams, out claudeStreamOutcome, id string) {
+	if p.NewDesignSID == "" || out.sessionID != "" {
+		return
+	}
+	if err := h.reqSvc.UpdateDesignSession(id, ""); err != nil {
+		log.Printf("[architect-design] failed to clear unestablished design session for %s: %v", id, err)
+	}
+}
+
+// finalizeArchitectRun is the shared terminal-state handler for both the local
+// and the remote branch of execArchitectDesign. Extracted so the
+// stale-session / partial-result / success paths exist in exactly one place —
+// any future tweak to error wording or persistence order lands here and
+// automatically applies to both execution surfaces. Returns nothing; the
+// caller already set up the deferred job-log / OnFinish hook.
+//
+// Sibling of the dev-stage inline terminal-state code in StartCoding (which
+// can't be shared because it has to commit + push). architect-design has
+// no commit / push step so a single helper covers both branches cleanly.
+func (h *WizardHandler) finalizeArchitectRun(
+	out claudeStreamOutcome,
+	p *designRunParams,
+	job *store.Job,
+	kbReadTitles []string,
+	sourceSID, newDesignSID, id, model string,
+) {
+	if out.staleSession {
+		// The source conversation is gone. Clear whichever session id was
+		// stale so the user can redo the prior stage, surface a recovery
+		// hint, and clear the active job pointer. On the skip-analysis path
+		// there is no source session to be stale, so this branch is a
+		// no-op guard; we still surface a generic recovery hint.
+		//
+		// On the Agent-server path, prepareRemoteAgentRun stamps
+		// out.SessionFileMissingSide with one of "remote" | "local" |
+		// "sync-failed" so we can point the user at the actual cause
+		// (file got cleaned up on the agent host / never existed locally /
+		// SFTP upload itself failed) instead of a one-size-fits-all
+		// "会话已过期". Mirrors the same three-way split in sub_task_runner.go
+		// and wizard_orchestration.go so the wording stays consistent
+		// across surfaces.
+		if sourceSID == "" {
+			job.Append(store.LogLine{Type: "error", Content: "会话异常，请重试生成技术方案。"})
+		} else if p.Fork {
+			_ = h.reqSvc.UpdateAnalysisSession(id, "")
+			job.Append(store.LogLine{Type: "error", Content: "需求分析会话已过期。请重新进行「需求分析」后再生成技术方案。"})
+		} else {
+			// Design-session branch. Always reset design_session_id so the
+			// next run mints a fresh id rather than resuming a stale one —
+			// the symmetric counterpart of the pre-mint cleanup below.
+			_ = h.reqSvc.UpdateDesignSession(id, "")
+			switch out.SessionFileMissingSide {
+			case "remote":
+				job.Append(store.LogLine{Type: "error", Content: "远端 Agent Server 上未找到会话文件。请检查 Agent Server ~/.claude/projects/<slug>/ 是否被清理，或换一个 Agent Server 后重试。"})
+			case "local":
+				job.Append(store.LogLine{Type: "error", Content: "本地会话文件缺失，无法继续。请重新生成技术方案。"})
+			case "sync-failed":
+				job.Append(store.LogLine{Type: "error", Content: "会话上行同步失败（SFTP/网络）。本次运行未能在远端继续，已重置会话；请重试或检查 Agent Server 连通性。"})
+			default:
+				job.Append(store.LogLine{Type: "error", Content: "技术方案会话已过期。请重新生成技术方案。"})
+			}
+		}
+		_ = h.reqSvc.UpdateDesignJob(id, "")
+		job.Finish(1, store.JobError)
+		return
+	}
+
+	// The design session id is already persisted upfront. Correct it only if
+	// the CLI reported a different id than the one we pre-minted (a safety
+	// net in case the --session-id override semantics ever change). The
+	// remote branch's parseStreamJSONFromReader emits session_id on the same
+	// `--session-id` events as the local CLI, so the correction path applies
+	// to both surfaces uniformly.
+	//
+	// Edge case (Agent-server path): when neither run established a session
+	// (out.sessionID == "") — typically the remote CLI exited before
+	// emitting system/init, so no jsonl exists anywhere — the pre-minted
+	// newDesignSID is dangling. Leaving it on the row makes the next run
+	// treat it as a valid resume source and immediately hit the
+	// "会话已过期" branch again. Drop it here so the next attempt mints
+	// a fresh id (and won't stale on first contact).
+	if out.sessionID == "" {
+		if newDesignSID != "" {
+			if perr := h.reqSvc.UpdateDesignSession(id, ""); perr != nil {
+				log.Printf("[architect-design] failed to clear unestablished design session for %s: %v", id, perr)
+			}
+		}
+	} else if out.sessionID != newDesignSID && out.sessionID != sourceSID {
+		if perr := h.reqSvc.UpdateDesignSession(id, out.sessionID); perr != nil {
+			log.Printf("[architect-design] failed to persist design session for %s: %v", id, perr)
+		}
+	}
+
+	// In plan mode, the full plan markdown is captured from the Write
+	// tool_use event that lands in ~/.claude/plans/*.md (runClaudeStream
+	// stores it in out.planContent; the remote branch's
+	// parseStreamJSONFromReader does the same). Fall back to the result text
+	// if capture missed it (e.g. a proxy that doesn't emit tool_use blocks
+	// in the assistant event).
+	planMarkdown := out.planContent
+	if planMarkdown == "" {
+		planMarkdown = out.finalResult
+	}
+	// The run ended with an error (upstream proxy 504, api_error result
+	// event, or non-zero exit). The Write tool_use that populates
+	// planContent fires BEFORE the model's final API call, so a 504 on that
+	// trailing call leaves planMarkdown non-empty while the run actually
+	// failed. Treating that as success appends a green ✅ and the user has
+	// no idea the run was interrupted (and the captured plan may be
+	// partial). Surface the error instead: save the captured plan as a
+	// fallback so the exploration work isn't lost, but mark the job errored
+	// so the UI shows the failure and the user can retry.
+	if out.errMsg != "" {
+		if planMarkdown != "" {
+			if _, err := h.reqSvc.UpdateDesign(id, planMarkdown); err != nil {
+				log.Printf("[architect-design] failed to save partial design for %s: %v", id, err)
+			}
+		}
+		h.clearUnestablishedDesignSession(p, out, id)
+		_ = h.reqSvc.UpdateDesignJob(id, "")
+		job.Append(store.LogLine{Type: "error", Content: out.errMsg})
+		job.Finish(1, store.JobError)
+		return
+	}
+	if planMarkdown == "" {
+		errMsg := out.errMsg
+		if errMsg == "" {
+			errMsg = "Claude 未返回结果，请重试"
+		}
+		h.clearUnestablishedDesignSession(p, out, id)
+		job.Append(store.LogLine{Type: "error", Content: errMsg})
+		_ = h.reqSvc.UpdateDesignJob(id, "")
+		job.Finish(1, store.JobError)
+		return
+	}
+
+	// Persist the design (sets status=designing) and clear the active job
+	// pointer so a refresh shows the finished design instead of "executing".
+	if _, err := h.reqSvc.UpdateDesign(id, planMarkdown); err != nil {
+		log.Printf("[architect-design] failed to save design for %s: %v", id, err)
+		job.Append(store.LogLine{Type: "error", Content: "保存技术方案失败: " + err.Error()})
+		_ = h.reqSvc.UpdateDesignJob(id, "")
+		job.Finish(1, store.JobError)
+		return
+	}
+	_ = h.reqSvc.UpdateDesignJob(id, "")
+
+	// Auto-promote designing → designed on the success path. The wizard
+	// pipeline's gate for 「开始开发」 is `status=='designed'`, and the manual
+	// HTTP path (POST /api/wizard/requirements/{id}/architect-design) used to
+	// leave status stuck on 'designing' until the user clicked 「方案完成」
+	// explicitly — see bug report for the "跳过分析 + 设计完成后不自动完成"
+	// symptom. The immediate-design-coding path also passes through here, but
+	// its OnFinish callback will idempotently re-write 'designed' (and later
+	// 'developing') via UpdateStatus, so the extra write is a no-op.
+	// SkipDesign is intentionally not flipped here — its current status is
+	// 'draft', and the status-transition guard rejects draft→designed;
+	// SkipDesign callers flow through gateCodingEntry which writes
+	// 'developing' directly.
+	if _, perr := h.reqSvc.UpdateStatus(id, "designed"); perr != nil {
+		log.Printf("[architect-design] auto-promote %s to designed failed: %v", id, perr)
+	}
+
+	// Record the effective model + resolved Claude config for the architect
+	// stage (success path only) so a refresh re-hydrates both the model and the
+	// config dropdown, and the dev stage can fall back to a persisted config.
+	if perr := h.reqSvc.UpdateArchitectModel(id, model); perr != nil {
+		log.Printf("[architect-design] failed to persist architect_model for %s: %v", id, perr)
+	}
+	if perr := h.reqSvc.UpdateArchitectConfig(id, p.ClaudeConfigID); perr != nil {
+		log.Printf("[architect-design] failed to persist architect_config_id for %s: %v", id, perr)
+	}
+	// Close the knowledge loop: mark which read entries the run actually used.
+	if len(kbReadTitles) > 0 {
+		items, used := evaluateKnowledgeUsage(kbReadTitles, out.toolFiles, planMarkdown)
+		emitKnowledgeResultEvent(job, items, used)
+	}
+	job.Append(store.LogLine{Type: "done", Content: "✅ 技术方案已生成！"})
+	job.Finish(0, store.JobDone)
+	log.Printf("[architect-design] job %s finished for %s", job.ID, id)
+}

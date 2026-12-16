@@ -1,0 +1,2014 @@
+/* SubTaskPanel — sits inside the developer stage alongside CodingChat.
+ *
+ * Visual intent (per @frontend-design):
+ *   - Panel surface, header, composer, cards all share the platform's
+ *     white-card-on-slate-bg language (border / radius / shadow match the
+ *     adjacent CodingChat panel so the eye reads this as another stage
+ *     sub-section, not a foreign surface).
+ *   - Display copy (titles, hints, buttons) uses the platform sans stack
+ *     so the panel doesn't read as "another product" sitting inside the
+ *     detail page.
+ *   - The CLI / terminal motif is preserved in exactly two places where
+ *     it carries information:
+ *       (a) the live log strip — it really is a claude terminal scrollback,
+ *       (b) the "复制到终端继续" code block — it really is a shell command.
+ *     Everything else is sans + platform colors. The signature is the
+ *     contrast between the calm white panel and these two dark strips.
+ *   - Status tones reuse the platform palette: indigo (running / pending),
+ *     emerald (done), rose (error). No third-party accent color introduced.
+ */
+
+.sub-panel {
+  margin-top: 24px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+}
+
+/* Header — flat with a hairline divider, like the rest of the stage. */
+.sub-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-border);
+}
+.sub-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.sub-panel-title-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-size: 13px;
+}
+.sub-panel-meta {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sub-panel-meta code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  background: var(--color-hover);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.sub-panel-count {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+/* Pre-flight hint (when coding session hasn't been started yet) */
+.sub-panel-hint {
+  padding: 24px 20px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.sub-panel-hint em {
+  color: var(--color-text-muted);
+  font-style: normal;
+}
+
+/* ─── Composer ───
+ * The composer is now description-only (the title input was removed):
+ * just the textarea + hint + primary button. Spacing reads as one form,
+ * not three controls.
+ */
+.sub-composer {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.sub-composer-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  /* AtMentionTextarea renders a <textarea> wrapped in a relative
+     container — the textarea itself is the styled target here. */
+}
+.sub-composer-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+.sub-composer-textarea:disabled {
+  background: var(--color-hover);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+.sub-composer-textarea::placeholder {
+  color: var(--color-text-muted);
+}
+
+.sub-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.sub-composer-hint {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+}
+.sub-composer-err {
+  color: var(--color-error);
+  font-size: 12px;
+}
+.sub-composer-submit {
+  /* Uses the platform .btn .btn-primary from index.css — no override needed. */
+  flex-shrink: 0;
+}
+.sub-composer-resplit {
+  flex-shrink: 0;
+}
+
+/* ─── Session-mode selector (composer) ───
+ * A segmented control: one joined row of three segments, plus a single
+ * muted description line for the SELECTED mode. The earlier revision put
+ * a full-width hint span inside every option, which made the block wrap
+ * into a ragged multi-row grid (and the amber wash made a neutral choice
+ * look like a warning). Now the control reads as a normal form field:
+ * white surface, hairline border, indigo wash + border on the active
+ * segment — the same vocabulary as the panel header icon and the
+ * launch-modal radio group.
+ */
+.sub-session-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.sub-session-mode-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.sub-session-mode-segments {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.sub-session-mode-option {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--color-text-secondary, #475569);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+/* Hairline between segments (not on the first one) so the group reads as
+   one control rather than three loose checkboxes. */
+.sub-session-mode-option + .sub-session-mode-option {
+  border-left: 1px solid var(--color-border);
+}
+.sub-session-mode-option input {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--color-primary);
+}
+.sub-session-mode-option-text {
+  /* One line per segment — the segment row must never wrap. Length is kept
+     in check on the i18n side (labels are short; explanations moved to
+     .sub-session-mode-desc). */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sub-session-mode-option:hover:not(.is-active) {
+  background: var(--color-hover);
+}
+.sub-session-mode-option.is-active {
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+/* Unavailable segment (no parent coding session yet) — flattened out so it
+   reads as "not on the table" rather than as an error. */
+.sub-session-mode-option.is-disabled,
+.sub-session-mode-option.is-disabled:hover {
+  cursor: not-allowed;
+  color: var(--color-text-muted);
+  background: transparent;
+}
+.sub-session-mode-option.is-disabled input {
+  cursor: not-allowed;
+}
+.sub-session-mode-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+  padding-left: 2px;
+}
+/* Stale-session advisory. Kept as a distinct amber note — the only place in
+   this block that is allowed a warning tone, because it really is a "read
+   this before you submit" message. */
+.sub-session-mode-warn {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-warning-deep, #b45309);
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+/* Inline model picker inside the composer toolbar — kept compact so it
+   shares the row with the "重新拆分" button without forcing a vertical
+   break on desktop widths. The inline style={flex: '0 0 auto'} on the
+   JSX side prevents the card from stretching to fill the row. */
+.sub-composer-toolbar .model-select {
+  flex: 0 0 auto;
+}
+
+/* Soft warning when no Claude config / model is available — keeps the
+   composer usable (CLI default still works) but points the user at the
+   settings page so they understand why "默认模型" can't show a concrete
+   model name. Amber tone matches the .is-work accent used elsewhere. */
+.sub-model-warning {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.08);
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+/* Manual re-split (🔄 重新拆分) live progress — rides on the orchestrator
+   status banner styling, plus a small scrolling log of the last events. */
+.sub-resplit-status {
+  display: block;
+}
+.sub-resplit-log {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.sub-resplit-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub-resplit-line-error {
+  color: var(--color-error);
+}
+
+/* ─── Sub-task list ─── */
+.sub-list {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sub-list-loading,
+.sub-list-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.sub-list-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+/* ─── Card ───
+ * Each card is a flat white surface with a left-edge accent stripe whose
+ * color mirrors the status. The stripe does the visual work that the
+ * previous dark card background was doing, but stays inside the platform
+ * language.
+ */
+
+/* Tree-form lineage chrome: child rows (depth > 0) are indented from
+ * the left and draw a vertical connector line on their outer edge so
+ * the parent → child hierarchy is glanceable. Indentation comes from
+ * the inline marginLeft the React side computes (depth * 24px), so the
+ * CSS only needs to provide the connector + a slightly tighter radius
+ * so nested cards read as part of the same row, not a separate panel. */
+.sub-card.sub-card-child {
+  position: relative;
+  border-left: 1px solid var(--color-border);
+  margin-top: 8px;
+}
+.sub-card.sub-card-child::before {
+  /* 2px connector line on the outer (left) edge of the indented card.
+     Anchored top-left so the line continues visually from the parent
+     card above; uses the platform border token so it matches the rest
+     of the panel chrome. */
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -1px;
+  bottom: 0;
+  width: 2px;
+  background: var(--color-border);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.sub-card {
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-border); /* default; overridden per status */
+  border-radius: 6px;
+  background: var(--color-surface);
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+.sub-card:hover {
+  border-color: var(--color-text-muted);
+}
+.sub-card-running { border-left-color: var(--color-primary); }
+.sub-card-done    { border-left-color: var(--color-success); }
+.sub-card-error   { border-left-color: var(--color-error); }
+.sub-card-pending { border-left-color: var(--color-text-muted); }
+
+.sub-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px 14px;
+  cursor: pointer;
+  user-select: none;
+  background: var(--color-surface);
+  transition: background 0.12s ease;
+}
+.sub-card-header:hover {
+  background: var(--color-hover);
+}
+.sub-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.sub-card-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+}
+.sub-card-status-running {
+  background: rgba(79, 70, 229, 0.10);
+  color: var(--color-primary);
+}
+.sub-card-status-done {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+.sub-card-status-error {
+  background: rgba(239, 68, 68, 0.10);
+  color: var(--color-error);
+}
+.sub-card-status-pending {
+  background: var(--color-hover);
+  color: var(--color-text-muted);
+}
+/* Stopped: user-initiated cancellation. Neutral slate (not the error red
+   so it reads as "intentional" rather than "broken"). */
+.sub-card-status-stopped {
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--color-text-secondary, #64748B);
+}
+
+/* Stop button — sits in the header-right next to the quickstats block
+   while a sub-task is running. Uses the existing btn-sm sizing so it
+   stays aligned with the toggle chevron. The header itself is a click
+   target that toggles expand/collapse; the button's stopPropagation
+   handler keeps the two click targets from fighting. */
+.sub-card-stop-btn {
+  margin-left: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border, #e2e8f0);
+  background: var(--color-bg, #F8FAFC);
+  color: var(--color-text-secondary, #64748B);
+  cursor: pointer;
+}
+.sub-card-stop-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: var(--color-error, #ef4444);
+  color: var(--color-error, #ef4444);
+}
+.sub-card-stop-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Header action cluster: 追加调整 / 继续 / 🔄 重做 / 🗑 删除.
+   Mirrors the body footer's .sub-adjust-actions flex layout, but lives
+   in the always-visible card header (so a collapsed card's actions
+   remain reachable) and uses `margin-left: auto` to push itself to the
+   far-right of the meta line — the first right-aligned element, per
+   the design spec. Buttons share .sub-card-action-btn styles so
+   header + footer read as the same component. */
+.sub-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: nowrap;
+}
+
+/* Action button — dashed outline to evoke the existing
+   .sub-adjust-toggle visual language, but compact (`padding: 3px 10px`)
+   so four of them fit in the header row without overflowing. The Delete
+   variant switches the foreground to --color-error; the active
+   Adjust/Redo button uses data-pressed=true to highlight which drawer
+   is currently open. */
+.sub-card-action-btn {
+  background: transparent;
+  border: 1px dashed var(--color-border);
+  color: var(--color-primary);
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+.sub-card-action-btn:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--color-primary);
+  background: var(--color-active);
+}
+.sub-card-action-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+/* Delete variant: drop the dashed purple for an error-tinted danger
+   button so the destructive action visually stands apart from the
+   three "modify" actions. */
+.sub-card-action-btn[data-action="delete"] {
+  color: var(--color-error);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+.sub-card-action-btn[data-action="delete"]:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: var(--color-error);
+  border-style: solid;
+}
+/* Pressed = the matching drawer is currently open. Used to show which
+   header button corresponds to the bottom pane (so the entry point
+   stays stable even when disabled). */
+.sub-card-action-btn[aria-pressed="true"] {
+  border-style: solid;
+  border-color: var(--color-primary);
+  background: var(--color-active);
+}
+
+/* Source badge: 🪄 Auto (indigo) vs 👤 Manual (emerald).
+   Distinguishes auto-orchestrated sub-tasks from manually-created ones.
+   One rule for both the source and the session-mode chip so the meta line
+   can't drift into two slightly different chip shapes. */
+.sub-card-source,
+.sub-card-retry,
+.sub-card-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  letter-spacing: 0.02em;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+.sub-card-source-auto {
+  background: rgba(79, 70, 229, 0.10);  /* Indigo 50 */
+  border: 1px solid rgba(79, 70, 229, 0.30);
+  color: #4338CA;  /* Indigo 700 */
+}
+.sub-card-source-manual {
+  background: rgba(16, 185, 129, 0.10);  /* Emerald 50 */
+  border: 1px solid rgba(16, 185, 129, 0.30);
+  color: #047857;  /* Emerald 700 */
+}
+
+/* Automatic-redo badge — only appears when the backend re-dispatched this
+   sub-task after a failure (设置 → 子任务 → 失败自动重做). Amber: not an error
+   (the row may well have succeeded on the retry), but worth noticing.
+   Geometry comes from the shared chip rule above. */
+.sub-card-retry {
+  background: rgba(245, 158, 11, 0.12);  /* Amber 50 */
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #B45309;  /* Amber 700 */
+}
+
+/* Session-mode chip — surfaces the user-picked conversation-threading
+   policy at sub-task create time. 'fork' is the default and intentionally
+   has no badge (no noise on the happy path); 'with_context' uses the
+   warning amber tone, 'bare' uses muted slate to signal "the CLI is on
+   its own". Geometry comes from the shared .sub-card-mode-chip rule above. */
+.sub-card-mode-with-context {
+  background: rgba(245, 158, 11, 0.12);  /* Amber 50 */
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #B45309;  /* Amber 700 */
+}
+.sub-card-mode-bare {
+  background: rgba(100, 116, 139, 0.10);  /* Slate 50 */
+  border: 1px solid rgba(100, 116, 139, 0.30);
+  color: #475569;  /* Slate 600 */
+}
+/* v0.5.x: brief report-mode chip. Slate 100/600 调与 .sub-card-mode-bare
+   同色系但更柔和（更低饱和），表达"这里没出三段、不要期待"而不是"会话
+   模式不一样"。full 不显示 chip（与 session_mode='fork' 同理）。 */
+.sub-card-mode-brief {
+  background: rgba(16, 185, 129, 0.08);  /* Emerald 50 */
+  border: 1px solid rgba(16, 185, 129, 0.30);
+  color: #047857;  /* Emerald 700 */
+}
+
+.sub-card-counter {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.sub-card-model {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  background: var(--color-hover);
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.sub-card-time {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.sub-card-toggle {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 10px;
+}
+
+/* Tree-form collapse handle: shown on every parent card (childCount > 1).
+   The glyph (▾/▸) is the affordance, the count chip is the readable
+   description. The handle is part of the meta line so it sits alongside
+   the status chip and the existing source/retry/mode chips; tapping it
+   does NOT toggle card expand — the handler stops propagation so the
+   two click targets stay independent. */
+.sub-card-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+  flex-shrink: 0;
+}
+.sub-card-tree-toggle:hover {
+  background: rgba(79, 70, 229, 0.08);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.sub-card-tree-toggle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+.sub-card-tree-toggle-glyph {
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  width: 12px;
+  justify-content: center;
+}
+.sub-card-tree-toggle-count {
+  font-variant-numeric: tabular-nums;
+}
+.sub-card-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.sub-card-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.sub-card-empty {
+  color: var(--color-text-muted);
+  font-style: italic;
+  font-size: 12px;
+  text-align: center;
+  padding: 8px;
+}
+
+/* Live log strip — the panel's CLI signature. Dark surface, mono font,
+ * monospace "›" prompt gutter. Stays compact (~360px tall, scrolls) so
+ * a long run doesn't push the artifact / token strip off-screen. */
+.sub-log {
+  background: #0F172A;
+  border: 1px solid #1E293B;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 360px;
+  overflow-y: auto;
+  color: #E2E8F0;
+  position: relative;
+}
+.sub-log-empty {
+  background: #0F172A;
+  border: 1px solid #1E293B;
+  border-radius: 6px;
+  padding: 18px;
+  color: #94A3B8;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+  position: relative;
+}
+.sub-log-phase-block {
+  border-left: 2px solid #64748B; /* slate-500, CR 3.75:1 (non-text ≥ 3:1) */
+  padding-left: 10px;
+  margin-bottom: 6px;
+}
+/* ──────────────────────────────────────────────────────────────────────
+ * SubTaskPanel log palette (slate-900 panel, `#0F172A`)
+ * WCAG: all CR ≥ 6.96:1 on the dark base — text/iconography safe by AA.
+ * Update this block as the single source of truth; render path goes
+ * `sub-log-row sub-log-${line.type}` (SubTaskPanel.tsx L271).
+ *
+ *   type         | color     | tailwind   | extra
+ *   -------------|-----------|------------|--------------------------------
+ *   phase        | #7DD3FC   | sky-300    | —
+ *   tool_call    | #A78BFA   | violet-400 | font-weight: 600 (hue+saturation
+ *                |           |            |   gap vs sky-300 keeps the two
+ *                |           |            |   pastels distinguishable)
+ *   message      | #E2E8F0   | slate-200  | —
+ *   result       | #FDE68A   | amber-200  | font-style: italic (vs warning's
+ *                |           |            |   bold amber-400)
+ *   error        | #FCA5A5   | red-300    | font-weight: 600; border-left: 3px solid #EF4444; padding-left: 6px
+ *   done         | #6EE7B7   | emerald-300| font-weight: 600
+ *   warning      | #FBBF24   | amber-400  | font-weight: 600 (vs result's
+ *                |           |            |   italic amber-200)
+ *   user_input   | #94A3B8   | slate-400  | — (catch-all branch)
+ *   knowledge    | #5EEAD4   | teal-300   | — (catch-all branch)
+ *   prompt gutter| #FB923C   | orange-400 | (overridden to #FCA5A5 inside .sub-log-error)
+ * ────────────────────────────────────────────────────────────────────── */
+.sub-log-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  line-height: 1.5;
+}
+.sub-log-prompt {
+  color: #FB923C; /* kept as the lone accent — Claude's shell prompt */
+  flex-shrink: 0;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.sub-log-text { flex: 1; min-width: 0; word-break: break-word; }
+.sub-log-phase   { color: #7DD3FC; }
+.sub-log-tool_call { color: #A78BFA; font-weight: 600; }
+.sub-log-message { color: #E2E8F0; }
+.sub-log-result  { color: #FDE68A; font-style: italic; }
+.sub-log-error   { color: #FCA5A5; font-weight: 600; border-left: 3px solid #EF4444; padding-left: 6px; }
+.sub-log-error .sub-log-prompt { color: #FCA5A5; }
+.sub-log-done    { color: #6EE7B7; font-weight: 600; }
+.sub-log-warning    { color: #FBBF24; font-weight: 600; }
+.sub-log-user_input { color: #94A3B8; }
+.sub-log-knowledge  { color: #5EEAD4; }
+.sub-log-md {
+  margin: 6px 0 4px;
+  padding-left: 22px;
+  color: #E2E8F0;
+  word-break: break-word;
+  white-space: normal;
+}
+.sub-log-md h1, .sub-log-md h2, .sub-log-md h3, .sub-log-md h4 {
+  margin: 10px 0 4px;
+  font-weight: 600;
+  color: #F1F5F9;
+}
+.sub-log-md h1 { font-size: 14px; padding-bottom: 4px; border-bottom: 1px solid #1E293B; }
+.sub-log-md h2 { font-size: 13px; color: #38BDF8; }
+.sub-log-md h3 { font-size: 12px; }
+.sub-log-md h4 { font-size: 12px; color: #94A3B8; }
+.sub-log-md p { margin: 4px 0; line-height: 1.6; }
+.sub-log-md p:first-child { margin-top: 0; }
+.sub-log-md p:last-child  { margin-bottom: 0; }
+.sub-log-md ul, .sub-log-md ol { margin: 4px 0 6px 18px; padding: 0; }
+.sub-log-md li { margin-bottom: 2px; }
+.sub-log-md blockquote {
+  border-left: 3px solid #475569;
+  padding-left: 8px;
+  color: #94A3B8;
+  margin: 4px 0;
+}
+.sub-log-md table { border-collapse: collapse; margin: 6px 0; font-size: 11px; }
+.sub-log-md table th, .sub-log-md table td {
+  border: 1px solid #334155;
+  padding: 3px 6px;
+  color: #E2E8F0;
+}
+.sub-log-md table th { background: #1E293B; font-weight: 600; }
+.sub-log-md a { color: #93C5FD; text-decoration: underline; }
+.sub-log-md hr { border: none; border-top: 1px solid #334155; margin: 8px 0; }
+.sub-log-md code {
+  background: #1E293B;
+  padding: 1px 4px;
+  border-radius: 2px;
+  font-size: 11px;
+}
+.sub-log-md pre {
+  background: #1E293B;
+  padding: 8px 10px;
+  border-radius: 3px;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+.sub-log-md pre code { background: none; padding: 0; }
+
+/* Type-discriminated sub-classes for `.sub-log-md` wrappers. The base
+ * `.sub-log-md` block above covers shared Markdown element styling; these
+ * rules only override color / accent so each event kind reads distinct at
+ * a glance without leaving the dark surface. */
+.sub-log-md-result    { color: #FBBF24; font-style: italic; }
+.sub-log-error-md     { border-left: 3px solid #EF4444; padding-left: 6px; color: #FCA5A5; }
+.sub-log-done-md      { color: #6EE7B7; }
+
+/* tool_result line is rendered by <ToolResultRow>. The wrapper carries the
+ * shared `.sub-log-md` for typography + `.sub-log-tool-result-md` for the
+ * accent / spacing, and the toggle / preview / body classes below style
+ * the collapsible UI inside. */
+.sub-log-tool-result-md {
+  border-left: 2px solid #475569;
+  padding: 4px 0 4px 8px;
+  margin: 4px 0;
+}
+.sub-log-tool-result-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: #94A3B8;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.sub-log-tool-result-toggle:hover { color: #CBD5E1; }
+.sub-log-tool-result-label { color: #CBD5E1; }
+.sub-log-tool-result-truncated { color: #64748B; font-size: 10px; }
+.sub-log-tool-result-body { margin-top: 4px; }
+.sub-log-tool-result-preview {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #94A3B8;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 120px;
+  overflow: hidden;
+}
+
+/* Artifact (finished sub-task reports) — same dark surface so finished
+ * cards keep the CLI feel but with typography tuned for reading prose,
+ * not scrollback. */
+.sub-card-artifact {
+  background: #0F172A;
+  border: 1px solid #1E293B;
+  border-radius: 6px;
+  padding: 16px 20px;
+  color: #E2E8F0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.sub-card-artifact h1 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #E2E8F0;
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #1E293B;
+}
+.sub-card-artifact h2 {
+  font-size: 13px;
+  font-weight: 600;
+  color: #38BDF8;
+  margin: 16px 0 6px;
+}
+.sub-card-artifact h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: #E2E8F0;
+  margin: 12px 0 6px;
+}
+.sub-card-artifact p { margin: 6px 0; }
+.sub-card-artifact ul,
+.sub-card-artifact ol { margin: 6px 0; padding-left: 22px; }
+.sub-card-artifact li { margin: 3px 0; }
+.sub-card-artifact code {
+  background: #1E293B;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 12px;
+}
+.sub-card-artifact pre {
+  background: #1E293B;
+  padding: 10px 12px;
+  border-radius: 4px;
+  overflow-x: auto;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.sub-card-artifact blockquote {
+  border-left: 2px solid #475569;
+  margin: 8px 0;
+  padding: 0 12px;
+  color: #94A3B8;
+}
+
+/* CLI copy block — dark shell prompt block. This is the second place
+ * where dark + mono earns its keep: it's literally a paste-able shell
+ * command, so it should look like one. */
+.sub-card-cli {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sub-card-cli-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+.sub-cli {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0F172A;
+  border: 1px solid #1E293B;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.sub-cli-prompt {
+  color: #FB923C;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.sub-cli-cmd {
+  flex: 1;
+  min-width: 0;
+  color: #38BDF8;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.sub-cli-copy {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94A3B8;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.sub-cli-copy:hover {
+  color: #FB923C;
+  border-color: #FB923C;
+}
+
+/* ─── Append-adjustment composer ───
+ * Lighter touch than the main composer — a textarea + two buttons inside
+ * an already-busy card. */
+.sub-card-adjust {
+  border-top: 1px dashed var(--color-border);
+  padding-top: 12px;
+}
+.sub-adjust-toggle {
+  background: transparent;
+  border: 1px dashed var(--color-border);
+  color: var(--color-primary);
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.sub-adjust-toggle:hover {
+  border-style: solid;
+  border-color: var(--color-primary);
+  background: var(--color-active);
+}
+.sub-adjust-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sub-adjust-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* When a header action button scrolls the pane into view, leave a
+     little breathing room under the sticky-ish page header so the
+     textarea/select doesn't end up flush against the top edge. */
+  scroll-margin-top: 12px;
+}
+.sub-adjust-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sub-adjust-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+.sub-adjust-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.sub-adjust-hint {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  flex: 1;
+  font-family: var(--font-sans);
+}
+.sub-adjust-err {
+  color: var(--color-error);
+  font-size: 12px;
+  flex: 1;
+}
+
+/* ─── Token strip ───
+ * Stays inside the platform palette — slate chip on the white card body,
+ * no orange / amber accents (cost value uses a quiet amber only). */
+.sub-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: var(--color-hover);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.sub-tokens-glyph {
+  font-size: 13px;
+}
+.sub-tokens-empty {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+.sub-tokens-cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.sub-tokens-label {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+.sub-tokens-val {
+  color: var(--color-text);
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.sub-tokens-cache .sub-tokens-val { color: var(--color-primary); }
+.sub-tokens-total .sub-tokens-val { color: var(--color-text); }
+.sub-tokens-cost .sub-tokens-val  { color: #D97706; }
+.sub-tokens-val-sep {
+  color: var(--color-text-muted);
+  margin: 0 2px;
+}
+.sub-tokens-model {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  border: 1px solid var(--color-border);
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--color-surface);
+}
+
+/* Reduced-motion users — drop transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .sub-composer-textarea,
+  .sub-card,
+  .sub-cli-copy,
+  .sub-adjust-toggle,
+  .sub-card-action-btn,
+  .sub-adjust-textarea,
+  .sub-session-mode-option {
+    transition: none;
+  }
+}
+
+/* Responsive: tighten padding on narrow screens. */
+@media (max-width: 640px) {
+  .sub-panel-header { padding: 12px 16px; flex-wrap: wrap; }
+  .sub-composer { padding: 12px 16px; }
+  .sub-list { padding: 12px 16px 16px; }
+  .sub-composer-toolbar { flex-wrap: wrap; }
+  .sub-composer-hint { flex-basis: 100%; }
+  .sub-summary { margin: 12px; padding: 12px 14px; }
+  /* Session-mode segments: three side-by-side labels get cramped once the
+     composer is phone-width — stack them instead of letting each one clip
+     to an ellipsis. Dividers move from left edge to top edge. */
+  .sub-session-mode-segments { flex-direction: column; }
+  .sub-session-mode-option { justify-content: flex-start; padding: 8px 12px; }
+  .sub-session-mode-option + .sub-session-mode-option {
+    border-left: none;
+    border-top: 1px solid var(--color-border);
+  }
+}
+
+/* ─── Orchestrator (主 Agent 自动编排) ───
+ * Sits above the manual composer. The input + button live on a single row
+ * so "开始执行" can't drift into the textarea — without this flex row the
+ * browser falls back to native inline layout and the button renders
+ * inside the text input area. Background uses a faint indigo wash so the
+ * user reads it as the "primary" affordance; the manual composer below
+ * stays neutral.
+ */
+.sub-orchestrator {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-border);
+  background: rgba(79, 70, 229, 0.04);
+}
+.sub-orchestrator-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sub-orchestrator-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sub-orchestrator-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+.sub-orchestrator-input:disabled {
+  background: var(--color-hover);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+.sub-orchestrator-input::placeholder {
+  color: var(--color-text-muted);
+}
+.sub-orchestrator-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sub-orchestrator-status {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: rgba(79, 70, 229, 0.08);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--color-primary);
+}
+/* Orchestrator banner with the new manual / early-summary CTAs.
+   Layout: a single flex row that keeps the status text on the left and
+   the CTA cluster (button + toast) on the right, wrapping gracefully on
+   narrow viewports. The base `.sub-orchestrator-status` styles above
+   still apply (background / padding / color). */
+.sub-orchestrator-status--with-cta {
+  padding: 10px 14px;
+}
+.sub-orchestrator-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sub-orchestrator-status-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sub-orchestrator-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.sub-orchestrator-cta {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+.sub-orchestrator-toast {
+  /* Local tweak so the toast sits inline with the button instead of
+     taking its own line — the global `.merge-hint-toast` rule already
+     provides background / border / animation. */
+  white-space: nowrap;
+}
+.sub-orchestrator-reply {
+  margin-top: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  padding: 8px 12px;
+}
+.sub-orchestrator-reply summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+.sub-orchestrator-reply-body {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-text);
+}
+
+/* ─── Summary report (主 Agent 汇总报告) ───
+ * Renders requirements.coding_plan ABOVE the children list. Distinct
+ * surface from the cards so the eye reads it as "the high-level picture"
+ * vs the per-child artifact that lives inside each card.
+ */
+.sub-summary {
+  margin: 16px 20px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  border-left: 3px solid var(--color-primary);
+}
+.sub-summary-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.sub-summary-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--color-active);
+  font-size: 13px;
+}
+.sub-summary-title {
+  color: var(--color-text);
+}
+.sub-summary-body { font-size: 13px; line-height: 1.65; color: var(--color-text); }
+.sub-summary-body > :first-child { margin-top: 0; }
+.sub-summary-body > :last-child  { margin-bottom: 0; }
+.sub-summary-body h1, .sub-summary-body h2,
+.sub-summary-body h3, .sub-summary-body h4 {
+  margin: 1.1em 0 0.4em; font-weight: 600; line-height: 1.3; color: #0F172A;
+}
+.sub-summary-body h1 { font-size: 18px; }
+.sub-summary-body h2 { font-size: 15px; border-bottom: 1px solid var(--color-border); padding-bottom: 4px; }
+.sub-summary-body h3 { font-size: 14px; }
+.sub-summary-body h4 { font-size: 13px; color: var(--color-text); }
+.sub-summary-body p  { margin: 6px 0; }
+.sub-summary-body ul, .sub-summary-body ol { padding-left: 20px; margin: 6px 0; }
+.sub-summary-body li { margin: 2px 0; }
+.sub-summary-body strong { font-weight: 600; color: #0F172A; }
+.sub-summary-body code {
+  background: var(--color-active); color: var(--color-primary);
+  padding: 1px 5px; border-radius: 4px;
+  font-size: 12px; font-family: var(--font-mono);
+}
+.sub-summary-body pre {
+  background: #0F172A; color: #E2E8F0;
+  padding: 12px 14px; border-radius: 8px;
+  overflow-x: auto; max-width: 100%;
+  margin: 0.8em 0; font-size: 12px; line-height: 1.5;
+}
+.sub-summary-body pre code { background: transparent; padding: 0; color: inherit; font-size: 12px; }
+.sub-summary-body blockquote {
+  border-left: 3px solid var(--color-primary);
+  margin: 0.8em 0; padding: 4px 14px;
+  color: var(--color-text-secondary); background: var(--color-active);
+  border-radius: 0 6px 6px 0;
+}
+.sub-summary-body table { border-collapse: collapse; margin: 0.8em 0; width: 100%; font-size: 12px; }
+.sub-summary-body th, .sub-summary-body td { border: 1px solid var(--color-border); padding: 6px 10px; text-align: left; }
+.sub-summary-body th { background: var(--color-hover); font-weight: 600; }
+.sub-summary-body a    { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.sub-summary-body hr   { border: none; border-top: 1px solid var(--color-border); margin: 1.2em 0; }
+
+/* Collapsed preview: cap height + fade-out mask so the eye knows there's more.
+   Mirrors RequirementDetail.css:2605-2621 (.design-content-collapsed). */
+.sub-summary-body-wrap {
+  position: relative;
+  overflow: hidden;
+  max-height: none;
+  transition: max-height 0.25s ease;
+}
+.sub-summary-body-wrap.is-collapsed { max-height: 320px; }
+.sub-summary-body-wrap.is-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--color-surface, #ffffff));
+  pointer-events: none;
+}
+/* Defensive: keep the fade mask from clipping the last child's text.
+   Mirrors RequirementDetail.css:2621. */
+.sub-summary-body-wrap.is-collapsed .sub-summary-body > :last-child { padding-bottom: 16px; }
+
+/* Toggle button — mirrors RequirementDetail.css:2623-2636 (.design-toggle-btn). */
+.sub-summary-toggle-btn {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sub-summary-toggle-btn:hover {
+  background: var(--color-hover);
+  border-color: var(--color-primary);
+}
+
+/* Action cluster in the summary header. */
+.sub-summary-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sub-summary-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.sub-summary-action-btn:hover {
+  background: var(--color-hover);
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+.sub-summary-action-btn[data-copied='true'] {
+  color: var(--color-success);
+}
+
+/* ArchiveButton — icon + short-text pill. Sits next to the 24×24 icon-only
+ * "copy" button in the dev-summary card and as the sole archive affordance
+ * in the per-sub-task report header. Three states via data-state:
+ *   idle:     subtle outlined pill — neutral
+ *   archived: emerald pill — already in the knowledge base, click to undo
+ *   busy:     disabled, hourglass
+ * The pill is intentionally a touch larger / more verbose than the copy
+ * button because the affordance writes a knowledge entry; the extra
+ * visual weight mirrors the heavier semantic.
+ */
+.sub-archive-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.sub-archive-action-btn .sub-archive-action-label {
+  line-height: 1;
+}
+.sub-archive-action-btn[data-state='idle']:hover {
+  background: var(--color-hover);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.sub-archive-action-btn[data-state='archived'] {
+  background: rgba(16, 185, 129, 0.10);
+  border-color: var(--color-success);
+  color: var(--color-success);
+}
+.sub-archive-action-btn[data-state='archived']:hover {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--color-success);
+}
+.sub-archive-action-btn[data-state='busy'],
+.sub-archive-action-btn:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+/* ─── Per-card context-usage bar ───
+ * Slim wrapper around the shared ContextUsageBar so each sub-task card
+ * can show the same usage metrics the parent CodingChat does. Sits
+ * between the header and the collapsible body so the bar is visible
+ * whether the card is expanded or collapsed. Reuses the global
+ * `.usage-bar-band-ok|warn|critical` color classes defined in index.css
+ * — no new design tokens introduced here.
+ */
+.sub-card-usage {
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+.sub-card-usage .usage-bar { margin-bottom: 0; }
+.sub-card-usage .usage-bar-header { font-size: 11px; }
+.sub-card-usage .usage-bar-track { height: 3px; }
+
+/* === 手动子任务完成报告(per-card) ===
+ * 与 .sub-summary 同源的白底报告卡,但承载 phaseEmitted 三段折叠 — 结构
+ * = 横向 phase stepper + 三段 panel + 报告 header 元数据条 + artifact body
+ * (剥除头部 4 行)。与 .sub-summary 共享 --color-* 皮肤词汇。
+ */
+.sub-report {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-primary);
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+  margin-top: 8px;
+  overflow: hidden;
+}
+.sub-report.is-status-error { border-left-color: var(--color-error); }
+.sub-report.is-status-stopped { border-left-color: var(--color-text-muted); }
+
+.sub-report-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+.sub-report-header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  flex-wrap: wrap;
+}
+.sub-report-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub-report-status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.sub-report-source {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  background: var(--color-hover);
+}
+.sub-report-source.is-auto {
+  border-color: var(--color-primary);
+  background: var(--color-active);
+  color: var(--color-primary);
+}
+.sub-report-spacer { flex: 1 1 auto; }
+
+.sub-report-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 20px;
+  padding: 12px 20px;
+  background: var(--color-active);
+  border-bottom: 1px solid var(--color-border);
+}
+.sub-report-meta dl {
+  display: contents;       /* let dt/dd participate in grid */
+  margin: 0;
+}
+.sub-report-meta dt {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 2px;
+}
+.sub-report-meta dd {
+  font-size: 13px;
+  color: var(--color-text);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub-report-meta dd.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.sub-report-body {
+  padding: 16px 20px 20px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--color-text);
+}
+
+/* push_pr 子任务报告卡顶部的独立 PR 链接 chip。视觉与 .pr-link-btn
+   (RequirementDetail.css) 保持一致:成功色背景 + 白字,鼠标 hover 时轻微
+   变暗。仅在 st.source === 'push_pr' 且 status === 'done' 时出现,所以
+   manual / auto 子任务的报告卡不会误显示。 */
+.sub-report-pr-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 20px 12px;
+  padding: 6px 12px;
+  background: var(--color-success, #10b981);
+  color: #fff;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  width: fit-content;
+}
+.sub-report-pr-link:hover { filter: brightness(0.95); color: #fff; }
+/* 与 .sub-summary-body 同步的 prose 规则 — 镜像 MarkdownViewer.css 的字号层级 */
+.sub-report-body > :first-child { margin-top: 0; }
+.sub-report-body > :last-child { margin-bottom: 0; }
+.sub-report-body h1, .sub-report-body h2,
+.sub-report-body h3, .sub-report-body h4 {
+  margin: 1.1em 0 0.4em;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-text);
+}
+.sub-report-body h1 { font-size: 18px; }
+.sub-report-body h2 { font-size: 15px; border-bottom: 1px solid var(--color-border); padding-bottom: 4px; }
+.sub-report-body h3 { font-size: 14px; }
+.sub-report-body h4 { font-size: 13px; }
+.sub-report-body p { margin: 6px 0; }
+.sub-report-body ul, .sub-report-body ol { padding-left: 20px; margin: 6px 0; }
+.sub-report-body li { margin: 2px 0; }
+.sub-report-body strong { font-weight: 600; color: var(--color-text); }
+.sub-report-body code {
+  background: var(--color-active);
+  color: var(--color-primary);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+.sub-report-body pre {
+  background: #0F172A;
+  color: #E2E8F0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0.8em 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sub-report-body pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+}
+.sub-report-body blockquote {
+  border-left: 3px solid var(--color-primary);
+  margin: 0.8em 0;
+  padding: 4px 14px;
+  color: var(--color-text-secondary);
+  background: var(--color-active);
+  border-radius: 0 6px 6px 0;
+}
+.sub-report-body table { border-collapse: collapse; margin: 0.8em 0; width: 100%; font-size: 12px; }
+.sub-report-body th, .sub-report-body td { border: 1px solid var(--color-border); padding: 6px 10px; text-align: left; }
+.sub-report-body th { background: var(--color-hover); font-weight: 600; }
+.sub-report-body a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.sub-report-body hr { border: none; border-top: 1px solid var(--color-border); margin: 1.2em 0; }
+
+/* 长 artifact 折叠淡出遮罩 — 复用 .sub-summary-body-wrap 模式 */
+.sub-report-body-wrap {
+  position: relative;
+  overflow: hidden;
+  max-height: none;
+  transition: max-height 0.25s ease;
+}
+.sub-report-body-wrap.is-collapsed { max-height: 320px; }
+.sub-report-body-wrap.is-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--color-surface, #ffffff));
+  pointer-events: none;
+}
+.sub-report-body-wrap.is-collapsed .sub-report-body > :last-child { padding-bottom: 16px; }
+
+.sub-report-toggle-btn {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sub-report-toggle-btn:hover {
+  background: var(--color-hover);
+  border-color: var(--color-primary);
+}
+
+.sub-report-empty {
+  padding: 24px 20px;
+  color: var(--color-text-muted);
+  font-style: italic;
+  text-align: center;
+  font-size: 13px;
+}
+
+/* === 三段 phase stepper === */
+.sub-phase-stepper {
+  display: flex;
+  align-items: center;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  gap: 0;
+}
+.sub-phase-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.sub-phase-step:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+.sub-phase-step.is-complete {
+  color: var(--color-success-deep);
+  border-color: var(--color-success-soft);
+  background: var(--color-success-soft);
+}
+.sub-phase-step.is-active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  background: var(--color-active);
+}
+.sub-phase-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  flex: 0 0 auto;
+}
+.sub-phase-step.is-complete .sub-phase-dot { background: var(--color-success); }
+.sub-phase-step.is-active .sub-phase-dot {
+  background: var(--color-primary);
+  animation: sub-phase-pulse 1.4s ease-in-out infinite;
+}
+.sub-phase-step.is-pending .sub-phase-dot {
+  background: var(--color-text-muted);
+  opacity: 0.5;
+}
+@keyframes sub-phase-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sub-phase-step.is-active .sub-phase-dot { animation: none; }
+}
+.sub-phase-rail {
+  flex: 0 0 24px;
+  height: 1px;
+  background: var(--color-border);
+  margin: 0 4px;
+}
+.sub-phase-rail.is-prev-complete { background: var(--color-success); }
+
+/* Phase panel container — 容纳 PhaseSection 渲染的折叠块。 */
+.sub-phase-panel {
+  border-bottom: 1px solid var(--color-border);
+}
+.sub-phase-panel:last-child { border-bottom: none; }
+.sub-phase-panel-body {
+  padding: 12px 20px 16px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-text);
+}
+
+/* ============================================================
+ *  Manual sub-task plan block — 把作者 prompt 以 Markdown 渲染
+ *  在展开卡片内部,位于 phase 面板下方、Live log 上方。视觉上
+ *  比状态行静、比 artifact body 重——手动子任务 prompt 本身
+ *  即「方案交付物」。配色复用 emerald 调色板与 .sub-card-source-manual
+ *  chip 同源,使「手动」属性在视觉上自洽。
+ * ============================================================ */
+.sub-plan {
+  margin: 0 16px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-left: 2px solid var(--color-success);
+  border-radius: var(--radius-md);
+  background: var(--color-hover);
+}
+.sub-plan-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-success-deep, #047857);
+  background: var(--color-success-soft);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+}
+.sub-plan-eyebrow-icon { font-size: 11px; line-height: 1; }
+
+.sub-plan-body {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-text);
+}
+/* Prose typography — 与 .sub-report-body 同源,保证同一详情页
+   内手动子任务方案与 artifact body 阅读体验一致。 */
+.sub-plan-body > :first-child { margin-top: 0; }
+.sub-plan-body > :last-child  { margin-bottom: 0; }
+.sub-plan-body p { margin: 6px 0; }
+.sub-plan-body h1,
+.sub-plan-body h2,
+.sub-plan-body h3 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.sub-plan-body h1 { font-size: 15px; }
+.sub-plan-body h2 { font-size: 15px; border-bottom: 1px solid var(--color-border); padding-bottom: 4px; }
+.sub-plan-body h3 { font-size: 14px; }
+.sub-plan-body h4 { font-size: 13px; font-weight: 600; }
+.sub-plan-body ul,
+.sub-plan-body ol { padding-left: 20px; margin: 6px 0; }
+.sub-plan-body li { margin: 2px 0; }
+.sub-plan-body strong { font-weight: 600; color: var(--color-text); }
+.sub-plan-body code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.sub-plan-body pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow-x: auto;
+}
+.sub-plan-body pre code { background: transparent; padding: 0; }
+.sub-plan-body blockquote {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+.sub-plan-body hr {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  margin: 1.2em 0;
+}
+.sub-plan-body table {
+  border-collapse: collapse;
+  margin: 0.8em 0;
+  width: 100%;
+  font-size: 12px;
+}
+.sub-plan-body th,
+.sub-plan-body td {
+  border: 1px solid var(--color-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.sub-plan-body th { background: var(--color-surface); font-weight: 600; }
+.sub-plan-body a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Collapsed state — 长 prompt 默认折叠,底部渐隐遮罩指向同色 hover 底色
+   实现视觉融合。 */
+.sub-plan-body-wrap {
+  position: relative;
+  overflow: hidden;
+  max-height: none;
+  transition: max-height 0.25s ease;
+}
+.sub-plan-body-wrap.is-collapsed { max-height: 160px; }
+.sub-plan-body-wrap.is-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 32px;
+  background: linear-gradient(180deg, transparent, var(--color-hover));
+  pointer-events: none;
+}
+.sub-plan-body-wrap.is-collapsed .sub-plan-body > :last-child { padding-bottom: 16px; }
+
+.sub-plan-toggle-btn {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sub-plan-toggle-btn:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary);
+}
+
+/* v0.5.x: brief 模式的结果块。视觉镜像 .sub-plan（同样的 emerald 左边线 +
+   hover 底色 + 同样的 body 排版），但 eyebrow 文案换成「✅ 结果」并去掉
+   折叠按钮的左上角 padding——一行小指令的简短回执默认全展开即可。is-status-error
+   把左边线换成红，让错误态一眼可见。 */
+.sub-result {
+  margin: 0 16px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-left: 2px solid var(--color-success);
+  border-radius: var(--radius-md);
+  background: var(--color-hover);
+}
+.sub-result.is-status-error {
+  border-left-color: var(--color-error, #DC2626);
+}
+.sub-result-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-success-deep, #047857);
+  background: var(--color-success-soft);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+}
+.sub-result.is-status-error .sub-result-eyebrow {
+  color: #B91C1C;
+  background: rgba(220, 38, 38, 0.08);
+}
+.sub-result-eyebrow-icon { font-size: 11px; line-height: 1; }
+
+/* Brief result body — 与 .sub-plan-body 同源（同样的 prose 排版），但镜像
+   选择器改成 .sub-result-body 避免与方案块样式互踩。 */
+.sub-result-body {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-text);
+}
+.sub-result-body > :first-child { margin-top: 0; }
+.sub-result-body > :last-child  { margin-bottom: 0; }
+.sub-result-body p { margin: 6px 0; }
+.sub-result-body h1,
+.sub-result-body h2,
+.sub-result-body h3 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sub-result-body ul,
+.sub-result-body ol { padding-left: 20px; margin: 6px 0; }
+.sub-result-body li { margin: 2px 0; }
+.sub-result-body strong { font-weight: 600; color: var(--color-text); }
+.sub-result-body code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.sub-result-body pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow-x: auto;
+}
+.sub-result-body pre code { background: transparent; padding: 0; }
+.sub-result-body blockquote {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+/* Long-result 折叠——>600 字的 artifact 折叠到 160px，与 .sub-plan-body-wrap
+   同款 mask 渐隐，避免一行简短回执被意外的输出膨胀撑屏。 */
+.sub-result-body-wrap {
+  position: relative;
+  overflow: hidden;
+  max-height: none;
+  transition: max-height 0.25s ease;
+}
+.sub-result-body-wrap.is-collapsed { max-height: 160px; }
+.sub-result-body-wrap.is-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 32px;
+  background: linear-gradient(180deg, transparent, var(--color-hover));
+  pointer-events: none;
+}
+.sub-result-body-wrap.is-collapsed .sub-result-body > :last-child { padding-bottom: 16px; }
+
+.sub-result-toggle-btn {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sub-result-toggle-btn:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary);
+}
+
+/* Thinking process (collapsed by default) — muted, monospace, scrollable. */
+.sub-thinking-toggle { color: var(--color-text-secondary, #64748B); }
+.sub-thinking-body {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text-secondary, #64748B);
+}
+.sub-thinking-hint { font-size: 12px; color: var(--color-text-secondary, #64748B); }

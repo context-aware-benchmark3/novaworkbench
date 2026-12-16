@@ -1,0 +1,945 @@
+.project-detail {
+  width: 100%;
+  /* Padding provided by `.app-main` in Layout.css — duplicate padding
+     here doubled the inner gutter on desktop. */
+}
+
+/* ── Top header (breadcrumb + title + type tag + path) ───────────
+   The old version put a bordered "← 项目列表" button alone in a row, then
+   the title, then the tabs — three rows that fought each other. The new
+   version is one continuous hierarchy: a small unbordered breadcrumb,
+   the project name as the dominant line, a type tag + optional repo
+   link inline next to it, and the filesystem path as muted metadata.
+   The eye now lands on the title first, then scans the path. */
+.detail-header {
+  margin-bottom: 14px;
+}
+
+.detail-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.detail-title {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0;
+  /* Tighten the letter spacing on the display title — large sizes
+     need less tracking to feel "designed" instead of "rendered". */
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+.detail-type-tag {
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--color-active);
+  color: var(--color-primary);
+  padding: 4px 10px;
+  border-radius: 6px;
+  /* Lift the tag slightly above the title baseline so it sits with the
+     cap-height instead of dropping to the descender line. */
+  align-self: center;
+}
+.detail-remote-link {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  align-self: center;
+  transition: all 0.15s;
+}
+.detail-remote-link:hover {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.detail-path {
+  margin: 0 0 22px 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.detail-path code {
+  font-family: var(--font-mono);
+  background: var(--color-bg);
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}
+
+.run-control-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.compose-detect {
+  flex: 1;
+  font-size: 13px;
+  color: var(--color-success, #10b981);
+  font-family: var(--font-mono, monospace);
+}
+
+.compose-detect.compose-missing {
+  color: var(--color-warning, #f59e0b);
+}
+
+.run-status-badge {
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.run-status-stopped {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.run-status-running {
+  background: #d1fae5;
+  color: #059669;
+}
+
+.run-status-done {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.run-status-error {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+/* When the composer is open, the trigger button wears a soft inset
+   ring so the user can see at a glance that the form is already
+   active (the label changes to "× 收起表单" but a visual cue
+   reinforces it). */
+.btn.btn-sm.is-open {
+  box-shadow: 0 0 0 2px var(--color-active) inset;
+}
+
+.btn-danger {
+  background: #ef4444;
+  color: white;
+  border: 1px solid #ef4444;
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Platform-config row (Overview tab). Three columns — platform select,
+   token select, save button — laid out horizontally on desktop, stacked
+   on mobile (see media query below). The mobile media block earlier
+   flips the flex direction; here we just give each child a sensible
+   width. */
+.platform-form-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.platform-form-field { margin: 0; flex: 0 0 160px; }
+.platform-form-field-grow { flex: 1 1 200px; }
+.platform-form-save { height: 38px; flex: 0 0 auto; }
+
+.btn-danger:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.detail-section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 4px 16px;
+}
+
+/* Extra requirements bar above PR table */
+.review-requirements-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.review-requirements-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.review-requirements-input {
+  flex: 1;
+}
+
+/* PR list table */
+.pr-list {
+  overflow-x: auto;
+  margin-bottom: 20px;
+}
+
+.pr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.pr-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-weight: 600;
+  color: var(--color-text-muted, #64748b);
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.pr-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+}
+
+.pr-table tbody tr:hover {
+  background: var(--color-surface);
+}
+
+.pr-row-active {
+  background: var(--color-primary-light, #eef2ff) !important;
+}
+
+/* Requirements table status column (#5 in the .pr-table) — same chip-group
+   sizing as the cross-project RequirementsList so the two lists read as one
+   visual family. The cell also holds the claude-pulse-dot (active wizard
+   job indicator) which is small enough not to need its own column rule.
+   Let .status-chips own its internal flex-wrap so a 3-chip row on a tight
+   viewport wraps gracefully to a second line instead of overflowing.
+   Column order: 1 id / 2 type / 3 title / 4 priority / 5 status. */
+.pr-table thead th:nth-child(5),
+.pr-table tbody td:nth-child(5) {
+  min-width: 240px;
+}
+
+.pr-branch {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  background: var(--color-surface);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  max-width: 160px;
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.pr-title {
+  max-width: 320px;
+  color: var(--color-text);
+}
+
+/* Title cell with mark chips + title text on a single line. The cell stays
+   the same width (so the table column doesn't grow) and the chips never
+   shrink (flex-shrink:0 on .pr-title-marks / .pr-title-mark); the title
+   text takes whatever width is left and ellipsis-truncates if the title
+   runs long. The tag chips row underneath (.pr-title-tags) is unchanged. */
+.pr-title-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.pr-title-text-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-title-tags {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Preset mark strip (重要 / 跟进 / 阻塞 / 风险) now rendered INLINE with the
+   title (first child of the title flex row) in the project-page requirements
+   table (both the overview "recent requirements" and the requirements tab —
+   they share renderRequirementRows). Mirrors .req-row-marks on the global
+   list page; colors come per-chip from inline style driven by MARK_PRESETS,
+   so this only owns layout + shape. flex-shrink:0 keeps the chips readable
+   when the title is long enough to ellipsis. */
+.pr-title-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.pr-title-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.pr-title-tag {
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: default;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-title-tag-closed {
+  background: #FEF3C7 !important;
+  color: #92400E !important;
+  border: 1px solid #FCD34D;
+}
+
+.pr-title-tag-more {
+  background: var(--color-hover, #F1F5F9) !important;
+  color: var(--color-text-secondary, #64748B) !important;
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* Review output panel */
+.review-panel-wrap {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.review-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.info-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 14px;
+}
+
+.info-row:last-child {
+  border-bottom: none;
+}
+
+.info-label {
+  min-width: 52px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.info-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  color: var(--color-text);
+  word-break: break-all;
+}
+
+.detail-loading {
+  padding: 48px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+/* Not-configured state */
+.review-unconfigured {
+  text-align: center;
+  padding: 40px 24px;
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.review-unconfigured-icon {
+  font-size: 32px;
+  margin-bottom: 12px;
+}
+
+/* Comment editor */
+.review-comment-wrap {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-top: 16px;
+}
+
+/* Effective-model line shown above the review comment editor after a review
+   completes. Mirrors the stage-model-tag styling on the requirement stepper. */
+.review-model-line {
+  padding: 6px 16px;
+  font-size: 12px;
+  color: var(--color-text-muted, #64748b);
+  background: rgba(79, 70, 229, 0.04);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.review-comment-editor {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  line-height: 1.6;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  resize: vertical;
+  background: var(--color-bg);
+  color: var(--color-text);
+  outline: none;
+}
+
+.review-comment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--color-surface);
+}
+
+.submit-ok {
+  font-size: 13px;
+  color: var(--color-success);
+}
+
+.submit-err {
+  font-size: 13px;
+  color: var(--color-error);
+}
+
+/* Recent requirements (overview tab, height-adaptive) */
+.recent-reqs-section {
+  /* Height follows the rendered row count, so a few requirements render a
+     short list (no big empty box). max-height caps it only when there are
+     many requirements, so the list never exceeds the viewport's remaining
+     space. overflow hidden is a safety net — visibleCount already clips the
+     rendered rows so it normally never kicks in. */
+  max-height: calc(100vh - 300px);
+  overflow: hidden;
+  padding: 12px 16px;
+}
+
+.recent-reqs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.recent-reqs-more,
+.recent-reqs-link {
+  background: none;
+  border: none;
+  color: var(--color-primary, #4f46e5);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.recent-reqs-more:hover,
+.recent-reqs-link:hover {
+  text-decoration: underline;
+}
+
+.recent-reqs-section .pr-list {
+  margin-bottom: 0;
+}
+
+/* ── Mobile ────────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .project-detail { padding: 16px; }
+
+  .detail-title { font-size: 20px; }
+  .detail-title-row { gap: 8px; }
+  .detail-remote-link { display: none; }
+
+  .run-control-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  /* The start/stop buttons share the row; the danger stop takes a full
+     row on its own so the tap target doesn't crowd the label. */
+  .run-control-bar .btn { flex: 1 1 calc(50% - 8px); min-width: 0; }
+  .run-control-bar .btn-danger { flex-basis: 100%; }
+
+  .compose-detect { width: 100%; }
+
+  .review-requirements-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .review-requirements-input { width: 100%; }
+
+  /* `.table-cards` (defined in index.css) collapses the pr-table into
+     stacked cards below 600px. We override .pr-title because the desktop
+     rule sets a max-width that no longer applies. */
+  .pr-list { overflow-x: visible; }
+  .pr-title { max-width: none; }
+
+  /* The detail-tabs container scrolls horizontally so 7 tabs don't crowd
+     into a 360px-wide phone. Tab buttons get taller touch targets. */
+  .detail-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -16px 16px;
+    padding: 0 16px;
+  }
+  .detail-tabs::-webkit-scrollbar { display: none; }
+  .tab-btn {
+    flex-shrink: 0;
+    padding: 10px 14px;
+    min-height: 44px;
+    font-size: 13px;
+  }
+
+  /* The platform-token form on the overview tab: stack the label-input
+     pairs vertically instead of horizontal rows that crowd on phones. */
+  .platform-form-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  /* The new-requirement create form is the main composer on this page;
+     let it scroll naturally and give the action buttons full width. */
+  .create-req-form .form-row { flex-direction: column; gap: 14px; }
+  .create-req-form .form-actions { flex-direction: column; }
+  .create-req-form .form-actions > * { width: 100%; min-height: 44px; }
+
+  /* The "最近需求" table on the Overview tab turns into stacked cards
+     via the global `.table-cards` rule (index.css). The pr-branch code
+     cells still inherit the desktop `max-width:160px` ellipsis, which
+     on a 360px phone clips `feat/req_xxxxx` mid-character. Let the
+     branches wrap inside their cell instead. */
+  .recent-reqs-section { padding: 12px; }
+  .recent-reqs-section .pr-branch {
+    max-width: none;
+    white-space: normal;
+    word-break: break-all;
+  }
+  /* The platform-token form on Overview was a horizontal flex-row on
+     desktop; on mobile it stacks vertically so the two selects + 保存
+     button each get a row of their own. */
+  .platform-form-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .platform-form-row > * { width: 100% !important; min-width: 0; }
+}
+
+/* Requirements tab — status chip group + text search bar.
+   --------------------------------------------------------------------------
+   Sits between the run-control-bar (count + "+ New requirement" button) and
+   the requirements table. Three rows of content share the bar:
+     1. Status chips — pill buttons, one tap to switch slice. Active chip is
+        filled with the brand indigo so the active state is obvious at a
+        glance. Each chip also carries a status-specific accent so the user
+        can associate the chip with the rows it reveals (green-ish for done,
+        amber-ish for archived, neutral for active/all).
+     2. Search input — reuses the global `.search-input` style (rounded pill
+        with magnifier glyph and × clear). Width is bounded so it never
+        eats more than ~half the bar on desktop.
+     3. Counter — `显示 X / Y 条`, hugged to the right edge with margin-left:auto.
+
+   Uses the `.project-req-*` namespace so it cannot collide with the
+   cross-project RequirementsList's `.req-filter-bar` / `.req-kind-chip`
+   rules — same idea, two different layouts, kept distinct on purpose. */
+.project-req-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  /* Sits between run-control-bar (12px bottom margin) and the table, so 10px
+     top keeps the cluster cohesive without crowding the table. */
+  margin: 4px 0 12px;
+  padding: 0 2px;
+}
+
+/* Chip row — horizontal flex of pill buttons. role=tablist on the parent
+   turns each chip into a "tab" semantically; see <SortHeader> below for the
+   matching th pattern. */
+.project-req-filter-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Pill button. Three rules matter:
+   - `border-radius: 999px` makes it a pill regardless of label width
+   - the `:not(.is-active)` variant is a soft outline that picks up the
+     status-specific accent on hover so the chip group reads as "tabs" rather
+     than "buttons" (the same pattern as the cross-project kind chips)
+   - the `.is-active` variant fills with brand indigo + white text so the
+     current slice is obvious without reading the label. */
+.project-req-chip {
+  appearance: none;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease,
+              color 120ms ease, box-shadow 120ms ease;
+}
+.project-req-chip:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.project-req-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.18);
+}
+
+/* Active state — filled with the brand color so the current slice is
+   unmistakable. We override the hover rule so the chip stays primary when
+   the user hovers the active one (otherwise hovering flips it back to a
+   hover-only state and the user briefly wonders "did I just deselect?"). */
+.project-req-chip.is-active,
+.project-req-chip.is-active:hover {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+}
+
+/* Status-specific accents on the inactive state. Done gets an emerald hint,
+   archived gets an amber hint — mirrors the StatusChips palette so users
+   who already know the status colors can predict the chip's meaning
+   without reading the label. The active state still uses brand indigo so
+   "what's selected" and "what status each chip filters" stay visually
+   distinct. */
+.project-req-chip-done:not(.is-active):hover {
+  border-color: #10B981;
+  color: #047857;
+}
+.project-req-chip-archived:not(.is-active):hover {
+  border-color: #F59E0B;
+  color: #B45309;
+}
+
+/* Search input — reuses the global `.search-input` rounded-pill style.
+   Width is bounded so the chips stay in their lane on desktop; on mobile
+   the bar wraps and the search stretches full-width. */
+.project-req-search {
+  flex: 1 1 220px;
+  min-width: 200px;
+  max-width: 360px;
+}
+
+/* The shown/total counter hugs the right edge on desktop. `margin-left: auto`
+   only takes effect inside a flex container — `.project-req-filter-bar` is. */
+.project-req-filter-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  /* Stack vertically so each row gets full width on a narrow viewport.
+     Chip row stays horizontal (it's intrinsically a single row), but the
+     search input and counter drop below it. The counter still right-
+     aligns via text-align:right so the "X / Y" doesn't crowd the chips. */
+  .project-req-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .project-req-filter-chips {
+    flex-wrap: wrap;
+  }
+  .project-req-search {
+    max-width: none;
+  }
+  .project-req-filter-count {
+    margin-left: 0;
+    text-align: right;
+  }
+}
+
+/* Sortable column headers. Same th padding as the static headers above;
+   the only addition is a hover/active affordance + a trailing arrow span.
+   The arrow is positioned with a small left margin so it doesn't crowd the
+   label on narrow columns. */
+.pr-th-sortable {
+  cursor: pointer;
+  user-select: none;
+  /* Slight gap so the click target feels intentional, not accidental. */
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.pr-th-sortable:hover {
+  color: var(--color-primary);
+  background: var(--color-surface);
+}
+.pr-th-sortable:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+.pr-th-sortable.is-active {
+  color: var(--color-primary);
+}
+.pr-th-sortable-arrow {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--color-text-muted);
+  /* Vertical-align middle so the arrow sits on the same baseline as the
+     label regardless of font metrics. */
+  vertical-align: middle;
+}
+.pr-th-sortable-arrow.is-active {
+  color: var(--color-primary);
+  /* Active arrow gets a touch more weight so the user can spot it in a
+     sea of column headers. */
+  font-weight: 700;
+}
+
+/* Inline "新需求" create form (replaces the old modal). Expanded in-place
+   under the requirements tab — wider and taller than the modal, with a
+   larger textarea and a hint explaining the AI Markdown step. */
+/* ── Inline "new requirement" composer anchor ──────────────────────
+   The composer used to render at the bottom of the requirements tab —
+   fine on an empty list, but with paginated lists the form lived past
+   the fold and clicking "+ 新需求" felt like nothing happened. It now
+   opens ABOVE the list with a scroll-into-view animation. These rules
+   make the anchor feel "lifted" — accent left-border, soft shadow,
+   scroll-margin so it doesn't end up under the sticky app header. */
+.create-req-anchor {
+  margin: 4px 0 18px;
+  /* Reserve space so scrollIntoView lands the composer a few pixels
+     below the sticky app header — otherwise the textarea would be
+     hidden under the 48px header. */
+  scroll-margin-top: calc(48px + var(--sat, 0px) + 12px);
+  /* Subtle entrance — keeps the "clicked → composer appeared" beat
+     from feeling jarring when the form expands inline. */
+  animation: create-req-anchor-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes create-req-anchor-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.create-req-form {
+  margin: 0;
+  padding: 16px 18px;
+  background: var(--color-surface);
+  /* Left accent — ties the composer to the indigo brand without
+     painting the whole border, so the form still reads as "above"
+     the white card list below. */
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-primary);
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.create-req-form-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.create-req-form-header h3 { margin: 0; font-size: 16px; }
+.create-req-form .form-group { margin-bottom: 14px; }
+.create-req-form .form-group label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 5px;
+  color: var(--color-text-secondary);
+}
+.create-req-form .form-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 13px;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+.create-req-form .form-input:focus { outline: none; border-color: var(--color-primary); }
+.create-req-form textarea.form-input { font-family: inherit; resize: vertical; line-height: 1.6; }
+.create-req-form .form-row { display: flex; gap: 12px; }
+.create-req-form .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.create-req-form .form-hint { display: block; margin-top: 5px; color: var(--color-text-muted); }
+
+/* Knowledge detail modal (Markdown rendering for archived requirements) */
+/* Line-clamped preview for knowledge cards: keeps every card the same height
+   and hides raw markdown noise behind a clean 3-line ellipsis. */
+.kb-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+}
+.kb-view-full {
+  background: none;
+  border: none;
+  color: var(--color-primary, #4f46e5);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+  margin-bottom: 8px;
+}
+.kb-view-full:hover { text-decoration: underline; }
+
+.kb-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kb-modal {
+  background: var(--color-bg, #fff);
+  border-radius: 12px;
+  width: min(820px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+}
+.kb-modal-body { padding: 18px; }
+
+@media (max-width: 768px) {
+  /* `.modal-fullscreen` + `.modal-fullscreen-overlay` (from index.css)
+     stretch the knowledge modal edge-to-edge on phones. */
+  .kb-modal-body { padding: 16px 18px calc(16px + var(--sab)); }
+}
+.kb-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--color-border, #e2e8f0);
+}
+.kb-modal-header h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--color-text, #1e293b);
+}
+.kb-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--color-text-secondary, #64748b);
+  padding: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.kb-modal-close:hover {
+  color: var(--color-text, #1e293b);
+  background: var(--color-hover);
+}
+.kb-modal-body {
+  padding: 24px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* The legacy `.kb-markdown` prose block used by the now-removed ProjectDetail
+   knowledge modal has been deleted — reading now goes through
+   /knowledge/view/:id (KnowledgeViewPage + KnowledgeMarkdown), which uses
+   `.kmd` rules in KnowledgeMarkdown.css. */
+
+/* Agent-server tag — which remote execution target the requirement was
+   developed on. Mirrors the .agent-server-tag on the cross-project
+   RequirementsList so "execution target" reads as one visual family
+   across pages. Violet-tinted to match the .agent-server-badge on the
+   requirement detail page. Local runs render as plain 本地 text (no tag). */
+.agent-server-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #F5F3FF;
+  color: #7C3AED;
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}

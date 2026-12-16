@@ -1,0 +1,61 @@
+.add-project-page { width: 100%; }
+
+.add-project-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 24px;
+}
+
+.input-hint {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 4px;
+  /* Long hint text (e.g. a recognized GitHub URL on the inferred-platform
+     line, or a full path in the help text) used to overflow the form card
+     on phones. word-break:break-all + overflow-wrap:anywhere is the
+     belt-and-braces pair iOS Safari needs. */
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+/* `.form-group`, `.form-input`, `.form-error`, `.form-actions` are
+   defined globally in index.css — the previous local copies gave the
+   Add-Project form a subtly different padding/radius from the rest of
+   the app. */
+
+/* ── Mobile ──────────────────────────────────────────────────────
+   No mobile-specific rules existed before. The mode-tabs were flex:1 with a
+   desktop font-size; the drop-zone padding forced content out of the
+   viewport on narrow phones; the action row stuck buttons under the
+   keyboard. */
+@media (max-width: 768px) {
+  .add-project-card { padding: 16px; }
+
+  /* Drop zone — reduce padding so the long hint text wraps within the
+     viewport on a 360px-wide phone. */
+  .drop-zone { padding: 24px 16px; }
+  .drop-icon { font-size: 32px; }
+  .drop-text { font-size: 14px; }
+
+  .mode-tab {
+    padding: 12px 8px;
+    font-size: 13px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Quick paths wrap into a horizontally scrollable strip so a long
+     workspace path doesn't break onto a second line and push the form
+     below the fold. */
+  .quick-paths-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .quick-path-btn { flex-shrink: 0; min-height: 36px; }
+}

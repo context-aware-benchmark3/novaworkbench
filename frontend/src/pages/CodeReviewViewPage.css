@@ -1,0 +1,46 @@
+/* CodeReviewViewPage — /reviews/:id detail view, rendered inside Layout.
+   Width comes from .app-main (same as .req-detail), so no max-width here. */
+
+.crv-detail {
+  width: 100%;
+}
+
+.crv-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.crv-topbar-title {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.crv-topbar-sep {
+  color: var(--color-text-muted, #94A3B8);
+  margin: 0 2px;
+}
+
+.crv-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.crv-loading {
+  text-align: center;
+  padding-top: 80px;
+}
+
+/* ReviewChat sits beneath the report. */
+.crv-chat-wrap {
+  display: contents;
+}

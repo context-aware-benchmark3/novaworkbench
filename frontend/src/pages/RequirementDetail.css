@@ -1,0 +1,3639 @@
+.req-detail { width: 100%; }
+
+.detail-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+
+/* Edit-modal skip_analysis row — replaces the inline `<label style>` and
+   the previous `<small>` token typo (`var(--text-secondary, ...)` was
+   pointing at the wrong CSS variable name; the correct one is
+   `var(--color-text-secondary)`). The label row keeps its inline-flex
+   so the checkbox + caption stay aligned, but no longer overrides
+   font-weight which made it look like a section header. */
+.edit-skip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--color-text);
+}
+.edit-skip-row input { width: auto; }
+
+.req-detail h1 {
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 12px;
+  letter-spacing: -0.01em;
+  color: var(--color-text);
+}
+
+.detail-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+  align-items: center;
+}
+/* Every chip in the meta row stays on a single line — the painted label is a
+   unit, not a run of letters; flex-wrap on the parent lets the ROW wrap
+   onto multiple lines on narrow screens, but each chip itself never breaks
+   mid-label. */
+.detail-meta > * {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+/* Unified meta-chip visuals. Previously each chip (priority, project,
+   agent-server, compressed, source-link) reinvented its own border /
+   radius / padding. The .detail-meta > * selector above pins the
+   shared dimensions; these rules override the colors per chip. */
+
+/* Priority — same palette it always had (red/amber/green), now wearing
+   the shared padding/border. */
+.priority-tag { /* colors via .detail-meta > * */ }
+.priority-tag.high { background: #fee2e2; color: #b91c1c; }
+.priority-tag.medium { background: #fef3c7; color: #b45309; }
+.priority-tag.low { background: #d1fae5; color: #047857; }
+
+/* Project — neutral surface, faint outline so it reads as "context link",
+   not as a status. */
+.project-tag {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+/* Header badge for the Agent Server the requirement was developed on.
+   Violet-tinted to match .preflight-field-card--exec (the same "execution
+   target" concept surfaces there as the 执行环境 selector) so the two
+   read as one visual family. Hover shows the full server name via title. */
+.agent-server-badge {
+  background: #F5F3FF;
+  color: #7C3AED;
+  border-color: #DDD6FE;
+  font-weight: 500;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Per-stage "已压缩" badge in the requirement header meta row. Mirrors
+   the existing chip/tag patterns (kind-badge / status-tag) but uses a
+   neutral surface tint + amber text so it reads as "useful state" rather
+   than "warning" — the user explicitly invoked the compression, this
+   isn't an alert. Hover shows the timestamp via the title attr. */
+.compressed-badge {
+  background: #FEF3C7;
+  color: #B45309;
+  border-color: #FDE68A;
+  font-weight: 500;
+}
+
+/* Source link — points back to the requirement this row was promoted from.
+   Renders as a small, muted chip so it doesn't compete with the primary
+   status / kind badges in the meta row. (Layout moved up next to the other
+   .detail-meta > * rules so it inherits the shared chip dimensions.) */
+.source-link {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 80ms ease, color 80ms ease;
+}
+.source-link:hover {
+  background: var(--color-hover, #F1F5F9);
+  color: var(--color-primary, #4F46E5);
+  border-color: var(--color-primary, #4F46E5);
+}
+
+/* SessionContextStrip — always-on row of three mini usage bars (分析师/方案/
+   开发) that lives in the detail header. Survives stage completion + panel
+   collapse + refresh because usage is a session attribute, not a per-mount
+   stream value. Reuses the global .usage-bar-band* color classes so the
+   thresholds (80/95) match the in-panel ContextUsageBar exactly. */
+.session-context-strip {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px 12px;
+  margin-bottom: 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.session-context-seg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.session-context-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.session-context-track {
+  position: relative;
+  width: 96px;
+  height: 6px;
+  background: var(--color-hover);
+  border-radius: 3px;
+  overflow: hidden;
+}
+/* .usage-bar-band is the global fill (height:100% + transition); it stretches
+   to this track's 6px. The *-ok/-warn/-critical color classes carry the
+   80/95 thresholds + the pulse animation on critical. */
+.session-context-track .usage-bar-band {
+  height: 100%;
+  border-radius: 3px;
+}
+.session-context-pct {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  min-width: 28px;
+  text-align: right;
+}
+.session-context-pct-warn { color: var(--color-warning); }
+.session-context-pct-critical { color: var(--color-error); }
+.session-context-used {
+  font-size: 11px;
+  color: var(--color-text-tertiary, #94a3b8);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.session-context-compressed .session-context-badge {
+  font-size: 12px;
+  color: #B45309;
+  background: #FEF3C7;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+@media (max-width: 768px) {
+  /* Stack segments on mobile so the three bars don't cram into one row. */
+  .session-context-strip { flex-direction: column; align-items: stretch; gap: 6px; }
+  .session-context-track { width: 100%; flex: 1; }
+}
+
+.detail-section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.detail-section h3 {
+  font-size: 15px;
+  margin-bottom: 12px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.detail-section p { font-size: 14px; color: var(--color-text-secondary); line-height: 1.7; }
+
+/* The "追加调整" chat panel renders directly below the action buttons (开发完成 /
+   重新运行); give it breathing room so it doesn't crowd them. */
+.coding-chat-panel { margin-top: 20px; }
+
+.analysis-section { border-left: 3px solid var(--color-primary); }
+
+/* Markdown typography for design / wiki / requirement-description bodies
+   lives in styles/markdown-prose.css. The wrapper class is .md-prose (applied
+   directly on the element wrapping <MarkdownRender />). Keep this file's
+   class list narrow — only structural section/block rules belong here. */
+
+.analysis-block { margin-bottom: 16px; }
+.analysis-block:last-child { margin-bottom: 0; }
+.analysis-block h4 { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--color-text-secondary); }
+.analysis-block ul, .analysis-block ol { padding-left: 20px; }
+.analysis-block li { font-size: 14px; line-height: 1.8; }
+
+.criteria-list { list-style: none; padding-left: 0; }
+.criteria-item { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.criteria-item input[type="checkbox"] { margin-top: 3px; }
+.criteria-item label { cursor: pointer; }
+
+.risk-item { color: var(--color-error); }
+
+.module-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.module-tags code {
+  background: var(--color-bg);
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid var(--color-border);
+}
+
+.design-section { border-left: 3px solid var(--color-success); }
+/* design plan_markdown is rendered through .md-prose (see styles/markdown-prose.css),
+   which deliberately does NOT use white-space:pre-wrap — preserving the model's
+   intra-paragraph soft line breaks made lines look "not filling the row", most
+   visibly in 需求复述 sections. */
+
+.detail-desc {
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  line-height: 1.7;
+}
+
+/* Collapsed BRIEF card body — masked fade at the bottom so the user can see
+   there's more content without us cutting it visually mid-word. Mirrors the
+   design-content-collapsed treatment (max-height + fade-mask) so both cards
+   behave the same way. 280px ≈ 11 lines at the 14px / 1.7 line-height used
+   by .detail-desc — enough for the user to see the BRIEF body but small
+   enough to clearly signal "there's more, click to expand". */
+.detail-desc-collapsed {
+  max-height: 280px;
+  overflow: hidden;
+  position: relative;
+  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+}
+
+/* Tabs */
+.detail-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  border-bottom: 2px solid var(--color-border);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.detail-tabs::-webkit-scrollbar { display: none; }
+.tab-btn {
+  padding: 8px 16px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+.tab-btn:hover { color: var(--color-text); }
+.tab-btn.active {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+}
+
+.tab-content { min-height: 120px; }
+
+.tab-empty {
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 14px;
+  line-height: 2;
+}
+.tab-empty button { margin-top: 12px; }
+
+/* Section header with action button */
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.section-header h3 {
+  margin-bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+/* The design section's header carries three children (title + persisted env
+   badge + action group) instead of the usual one or two, so let it wrap on
+   narrow viewports rather than squeezing the buttons. */
+.design-section .section-header {
+  flex-wrap: wrap;
+}
+
+/* Analysis-complete confirmation panel */
+.confirm-panel {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 16px 18px;
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  border-radius: 8px;
+  margin-top: 12px;
+}
+.confirm-panel-icon { font-size: 22px; line-height: 1; padding-top: 2px; }
+.confirm-panel-body { flex: 1; }
+.confirm-panel-body strong { font-size: 15px; display: block; margin-bottom: 4px; }
+.confirm-panel-body p { font-size: 13px; color: #4b7c5f; margin-bottom: 12px; line-height: 1.6; }
+.confirm-panel-actions { display: flex; gap: 8px; }
+
+.detail-error { color: var(--color-error); }
+
+/* Collapsible "思考过程" toggle shown once the design stream finishes */
+.process-toggle {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.design-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+/* Coding-stage toolbar — the developer-section instance of .design-toolbar
+   holds model + 执行环境 + 开发模式. The previous shared rule let the row
+   wrap to a second line as soon as the page got slightly narrower than the
+   natural width, which made 执行环境 + 开发模式 appear on separate rows and
+   read as "broken" (the user complaint: "执行环境与开发模式存在换行的情况").
+   This variant keeps the row on one line and lets the user scroll
+   horizontally on truly narrow viewports instead of silently rearranging the
+   pickers across lines — same UX as a normal toolbar that fits its content. */
+.design-toolbar--no-wrap {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.design-toolbar--no-wrap > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+/* Sub-cluster inside .design-toolbar: groups Agent Server + SyncMode under a
+   single "执行环境" caption so the toolbar reads as two concerns
+   (model / execution-environment) + a right-anchored action group, instead
+   of three loose label-pills stacked next to each other.
+   The cluster is itself a flex row so each picker can size independently and
+   the SyncModeSelect still collapses to null when no Agent server is picked. */
+.design-env-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+}
+.design-env-cluster-caption {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.design-env-cluster-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--color-border);
+  margin: 0 2px;
+}
+/* Sub-cluster that toggles ON only when an Agent server is picked.
+   Renders as a small bordered chip so the SyncMode picker visibly attaches
+   to the Agent Server picker instead of appearing as a free-floating <select>. */
+.design-sync-mode-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.design-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+/* Compact inline hint shown when no ready Agent servers exist; was previously
+   a free-floating div with inline-style font/color, now a class so it sits
+   consistently on its own row inside the toolbar. */
+.design-toolbar-hint {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* Draft-stage action panel — the "decide & go" surface that the user lands on
+   when opening a fresh requirement with skip_analysis=true.
+
+   Visual concept: a single-card HUD that frames the three decisions the
+   user has to make in order — "pick a model", "pick where it runs",
+   "pick how to start" — with a monospaced route readout that tells them
+   where the work will go BEFORE they commit. The card wrapper (instead of
+   the flat flex-row used by the main architect toolbar) is deliberate: the
+   main toolbar is for refining a design that's already running; this panel
+   is for kicking one off, and the elevated container signals the different
+   intent.
+
+   Reuses the project's flight-strip vocabulary (.flight-leg / .flight-leg-
+   label / .flight-leg-value / .flight-ready / .flight-ready-dot) so the
+   preflight modal and this panel read as the same family — same monospace
+   font, same READY dot, same leg-label uppercase tracked micro-labels —
+   without re-stating those rules. The panel itself just composes them. */
+.draft-action-panel {
+  position: relative;
+  margin-top: 4px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg);
+  /* Faint top accent: a 1px indigo hairline that says "this is the wizard
+     surface" without competing with the primary CTA. Uses the same
+     rgba primary tint as the .preflight-eyebrow::before dot so the
+     project feels visually coherent. */
+  box-shadow: inset 0 1px 0 rgba(79, 70, 229, 0.55),
+              0 1px 0 rgba(15, 23, 42, 0.02);
+}
+.draft-action-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+/* Override the preflight-eyebrow ::before dot only for the in-card context
+   (the dot already inherits from the shared .preflight-eyebrow class, so
+   no new rules are needed for the dot itself; we just give the eyebrow a
+   little breathing room from the route readout to its right). */
+.draft-action-header .preflight-eyebrow {
+  margin-bottom: 0;
+}
+/* Route readout — the signature element. Reuses the flight-strip leg
+   vocabulary so the panel reads as the same family as the coding
+   preflight modal. Sized tighter than the modal's full-width strip. */
+.draft-action-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draft-action-route .flight-leg { gap: 4px; }
+.draft-action-route .flight-leg-label {
+  letter-spacing: 0.1em;
+  color: var(--color-text-muted);
+}
+.draft-action-route .flight-leg-value {
+  color: var(--color-text);
+  max-width: 180px;
+  font-weight: 600;
+}
+.draft-action-route .flight-arrow {
+  margin: 0 4px;
+  color: var(--color-border);
+}
+.draft-action-route .flight-ready {
+  margin-left: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--color-border);
+  font-size: 10px;
+}
+/* Hairline divider between the settings row and the action row inside
+   the card. 1px var(--color-border) keeps it quiet; the right margin
+   pulls it flush to the card edge so the divider visually anchors the
+   action cluster. */
+.draft-action-divider {
+  height: 1px;
+  background: var(--color-border);
+  margin: 10px 0;
+}
+
+/* ── Inline branch selector ────────────────────────────────────────────
+   Sits inside the design / development action panels as the
+   user-facing "where do we start from?" affordance. Reuses the
+   preflight modal's chip+rail vocabulary (cyan GIT rail, BASE chip,
+   monospace input) so the inline picker and the preflight modal
+   read as one continuous design system — the inline picker is the
+   SOURCE OF TRUTH, the modal mirrors it.
+
+   Why not reuse `.preflight-field-card` directly? The modal card is
+   designed to be the only element on its row; inline it needs to
+   share a row with the model/env/dev_mode selectors (development
+   stage) or stand alone but small (design stage). We trim its
+   padding, allow it to flex, and add a hint rail so the default
+   branch is visible without having to look at the input. */
+.branch-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+  max-width: 100%;
+}
+/* Compact card variant — same rail+chip as the modal, but the
+   padding is tightened so the picker doesn't dominate the action
+   panel. The card still wears the cyan rail so the visual link to
+   the modal's GIT section is unmistakable. */
+.branch-selector .preflight-field-card {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px 4px 11px;
+}
+.branch-selector .preflight-field-card::before {
+  margin: -4px 0 -4px -11px;
+}
+/* The chip is the only piece of uppercase copy the user sees; widen
+   it from 30px→46px so it can carry the stage label (BASE 设计 / BASE
+   开发) and still align with the model/env chips on the dev panel. */
+.branch-selector .preflight-field-chip {
+  min-width: 46px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.6px;
+  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+}
+.branch-selector .preflight-field-chip svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.4;
+}
+/* Smaller monospace input — the inline context is tighter than the
+   modal, so we shave 1px off font size and tighten padding. The
+   datalist is invisible but the input still receives native
+   autocomplete suggestions. */
+.branch-selector .preflight-field-input {
+  padding: 3px 6px;
+  font-size: 12.5px;
+}
+/* Focus state — the same cyan halo as the modal, but softened so it
+   doesn't compete with the CTAs below. The subtle box-shadow doubles
+   as the "this is the source we're forking from" affordance: the
+   picker visually *attaches* to the rest of the card on focus. */
+.branch-selector .preflight-field-card:focus-within {
+  border-color: rgba(6, 182, 212, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(6, 182, 212, 0.22),
+    0 1px 0 rgba(6, 182, 212, 0.08);
+}
+/* Hint rail — shows the project's default branch as a quiet anchor
+   ("默认 main"), positioned to the right of the card. Wraps to a
+   new line on narrow viewports rather than squeezing the input. */
+.branch-selector-hint {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+.branch-selector-hint code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+/* Warning rail — replaces the hint when /api/fs/git-branches returned
+   an empty list (project not cloned, or local_path missing). The
+   amber color matches the existing `.design-branch-warn` family so
+   empty-state feedback is consistent. */
+.branch-selector-warn {
+  font-size: 11px;
+  color: #b45309;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.branch-selector-warn::before {
+  content: '⚠';
+  font-size: 11px;
+  line-height: 1;
+}
+/* Disabled state — the card dims, the rail fades, the chip goes
+   transparent. Used while a coding job is running (the picker is
+   locked until the job finishes, same as model/env). */
+.branch-selector .preflight-field-card:has(.preflight-field-input:disabled) {
+  opacity: 0.55;
+}
+.branch-selector .preflight-field-input:disabled {
+  cursor: not-allowed;
+}
+/* Action cluster — same .design-toolbar-actions row, but here we lift it
+   onto a slightly recessed background (.draft-action-actions-surface) so
+   the four CTAs read as the actionable part of the card, distinct from
+   the quiet configuration above. The .draft-action-actions wrapper
+   simply arranges the inner row. */
+.draft-action-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.draft-action-actions-surface {
+  flex: 1;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+/* Bottom row: the rare analyst-fallback affordance. Rendered as a
+   real .btn.btn-sm.btn-ghost so it lives in the same component family
+   as the four design-start CTAs; the .btn-ghost variant (transparent
+   surface, primary text) keeps it visually quieter so the user's eye
+   still anchors on the action row. The .draft-action-fallback-row
+   wrapper provides left-alignment + spacing from the action surface
+   above. The arrow spans 2px right on hover for a terminal/console
+   micro-interaction. */
+.draft-action-fallback-row {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+.draft-action-fallback {
+  /* The .btn / .btn-sm / .btn-ghost system handles padding, radius,
+     hover, focus and disabled states. We only add the
+     trailing-arrow micro-interaction. */
+  font-weight: 500;
+}
+.draft-action-fallback-arrow {
+  display: inline-block;
+  margin-left: 4px;
+  transition: transform 160ms ease;
+}
+.draft-action-fallback:hover:not(:disabled) .draft-action-fallback-arrow {
+  transform: translateX(2px);
+}
+
+/* Claude session panel: lists per-stage claude session ids so the user can
+   resume/inspect them locally (`claude --resume <id>` in the project dir). */
+.session-panel {
+  margin: 16px 0 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  overflow: hidden;
+}
+.session-panel > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+}
+.session-panel > summary::-webkit-details-marker { display: none; }
+.session-panel > summary .session-caret { font-size: 10px; color: var(--color-text-muted); }
+.session-panel[open] > summary { border-bottom: 1px solid var(--color-border); }
+.session-panel[open] > summary .session-caret { transform: rotate(90deg); }
+.session-panel > summary .session-caret { transition: transform 0.15s; }
+.session-body { padding: 6px 14px 12px; }
+.session-hint {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin: 4px 0 10px;
+  line-height: 1.6;
+}
+.session-hint code { font-size: 11.5px; background: var(--color-hover); padding: 1px 5px; border-radius: 3px; }
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 12.5px;
+}
+.session-row + .session-row { border-top: 1px dashed var(--color-border); }
+.session-row .session-stage {
+  flex: 0 0 88px;
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+.session-row .session-id {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text);
+  background: var(--color-hover);
+  padding: 3px 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.session-row .session-id:hover { background: var(--color-active); }
+.session-row .session-copy {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+/* ── Token ledger (collapsible summary row) ─────────────────────────
+   Wraps the usage table + adjust history in a session-panel style
+   <details>. The summary line carries the at-a-glance totals (cost ·
+   tokens · call count) so the section is one row tall by default and
+   only grows when the user explicitly expands it. The trailing
+   .usage-summary-toggle sits on the far right as a hint, mirroring the
+   summary / chevron rhythm used elsewhere on the page. */
+.usage-collapsible {
+  margin: 8px 0 12px;
+}
+.usage-collapsible > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--color-text);
+  padding: 10px 14px;
+}
+.usage-collapsible > summary::-webkit-details-marker { display: none; }
+.usage-collapsible > summary .session-caret { font-size: 10px; color: var(--color-text-muted); margin-right: 2px; }
+.usage-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+.usage-summary-total {
+  font-weight: 600;
+  color: var(--color-primary);
+  font-size: 13.5px;
+  letter-spacing: 0.01em;
+}
+.usage-summary-dot { color: var(--color-text-muted); opacity: 0.7; }
+.usage-summary-cache { color: var(--color-text-muted); font-size: 12px; }
+.usage-summary-toggle {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+}
+.usage-collapsible[open] > summary .usage-summary-toggle { display: none; }
+
+/* Coding panel */
+.coding-panel {
+  background: #0f172a;
+  border-radius: 8px;
+  padding: 16px;
+  max-height: 480px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.coding-line { padding: 1px 0; white-space: pre-wrap; word-break: break-word; }
+.coding-line-phase { color: #7dd3fc; }
+.coding-line-message { color: #e2e8f0; }
+.coding-line-tool_call { color: #a78bfa; font-weight: 600; }
+.coding-line-tool_result { color: #94a3b8; font-size: 12px; }
+.coding-line-error { color: #fca5a5; font-weight: 600; border-left: 3px solid #ef4444; padding-left: 6px; }
+.coding-line-done { color: #6ee7b7; font-weight: 600; }
+.coding-line-warning    { color: #fbbf24; font-weight: 600; }
+.coding-line-user_input { color: #94a3b8; }
+.coding-line-knowledge  { color: #5eead4; }
+
+/* Phase grouping for the wizard's tool-log / coding-panel activity feed.
+   `phase` events open a new group; `tool_call` events under it render as
+   children with their own per-tool duration. The trailing (still-running)
+   phase gets a sky-blue left bar + 500ms live-ticked elapsed time. */
+.coding-line-summary,
+.tool-log-summary {
+  font-size: 11px;
+  color: #94a3b8;
+  padding: 4px 0 8px;
+  border-bottom: 1px dashed #334155;
+  margin-bottom: 6px;
+  font-family: var(--font-sans, system-ui);
+}
+
+.coding-line-phase-group,
+.tool-log-phase {
+  margin-bottom: 8px;
+  padding: 4px 0;
+}
+.coding-line-phase-group.active,
+.tool-log-phase.active {
+  border-left: 2px solid #38bdf8;
+  padding-left: 8px;
+}
+
+.coding-line-phase-header,
+.tool-log-phase-header {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  color: #cbd5e1;
+  font-size: 12px;
+  margin-bottom: 4px;
+  gap: 12px;
+}
+.coding-line-phase-time,
+.tool-log-phase-time {
+  color: #94a3b8;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.coding-line-entry-time,
+.tool-log-entry-time {
+  color: #64748b;
+  font-size: 11px;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.coding-line-thinking,
+.tool-log-thinking {
+  color: #94a3b8;
+  font-size: 12px;
+  padding-left: 8px;
+  font-style: italic;
+}
+
+/* Markdown rendering of grouped assistant "message" lines inside the dark
+   coding panel. The panel background is #0f172a; code blocks get a slightly
+   lighter slate background (#1e293b) + border so they stand out instead of
+   blending in. white-space is reset to normal so prose wraps naturally; <pre>
+   keeps its own whitespace via the UA stylesheet. */
+.coding-message-md { white-space: normal; word-break: break-word; }
+.coding-message-md p { margin: 0 0 6px; color: #e2e8f0; }
+.coding-message-md p:last-child { margin-bottom: 0; }
+.coding-message-md ul,
+.coding-message-md ol { margin: 6px 0; padding-left: 22px; }
+.coding-message-md li { margin: 2px 0; color: #e2e8f0; }
+.coding-message-md strong { font-weight: 700; color: #f1f5f9; }
+.coding-message-md h1,
+.coding-message-md h2,
+.coding-message-md h3,
+.coding-message-md h4 {
+  margin: 10px 0 4px; font-weight: 600; line-height: 1.3; color: #f1f5f9;
+}
+.coding-message-md h1 { font-size: 15px; }
+.coding-message-md h2 { font-size: 14px; }
+.coding-message-md h3 { font-size: 13px; }
+.coding-message-md h4 { font-size: 13px; }
+.coding-message-md code {
+  background: #1e293b;
+  color: #fbbf24;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+}
+.coding-message-md pre {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.coding-message-md pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+.coding-message-md blockquote {
+  border-left: 3px solid #4f46e5;
+  margin: 6px 0;
+  padding: 2px 12px;
+  color: #94a3b8;
+  background: #1e293b;
+  border-radius: 0 4px 4px 0;
+}
+.coding-message-md a { color: #7dd3fc; text-decoration: underline; text-underline-offset: 2px; }
+.coding-message-md table { border-collapse: collapse; margin: 6px 0; width: 100%; }
+.coding-message-md th,
+.coding-message-md td { border: 1px solid #334155; padding: 4px 8px; text-align: left; }
+.coding-message-md th { background: #334155; font-weight: 600; }
+.coding-message-md hr { border: none; border-top: 1px solid #334155; margin: 8px 0; }
+
+/* Deep Refine Chat */
+.deep-refine-toggle { padding: 8px 0; margin-bottom: 16px; }
+
+.deep-refine-panel { border-left: 3px solid var(--color-warning); }
+.deep-refine-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
+.deep-refine-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.deep-refine-header-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
+  flex-shrink: 0;
+}
+.deep-refine-header h3 { margin-bottom: 0; }
+
+.deep-refine-panel .chat-panel {
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--color-bg);
+  margin-bottom: 12px;
+  position: relative;
+}
+.deep-refine-panel .chat-msg { margin-bottom: 10px; }
+.deep-refine-panel .chat-role {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.deep-refine-panel .chat-role-dot {
+  /* The "you" side of the chat used to be a person emoji; replace with a
+     neutral accent dot so it visually matches the bot icon on the AI side
+     while still distinguishing the speaker. */
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.deep-refine-panel .chat-role svg {
+  /* The 13px robot glyph sits a hair lower than the 11px text baseline; the
+     nudge keeps both labels optically centered on the same line. */
+  margin-top: -1px;
+}
+.deep-refine-panel .chat-msg.user .chat-role { color: var(--color-primary); }
+.deep-refine-panel .chat-content { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+.deep-refine-panel .chat-content-md { white-space: normal; }
+.deep-refine-panel .chat-content-md p { margin: 0 0 8px; }
+.deep-refine-panel .chat-content-md p:last-child { margin-bottom: 0; }
+.deep-refine-panel .chat-content-md h1,
+.deep-refine-panel .chat-content-md h2,
+.deep-refine-panel .chat-content-md h3,
+.deep-refine-panel .chat-content-md h4 { margin: 12px 0 4px; font-size: 13px; font-weight: 700; }
+.deep-refine-panel .chat-content-md h2 { font-size: 14px; }
+.deep-refine-panel .chat-content-md ul,
+.deep-refine-panel .chat-content-md ol { margin: 4px 0 8px 18px; padding: 0; }
+.deep-refine-panel .chat-content-md li { margin-bottom: 3px; }
+.deep-refine-panel .chat-content-md code { background: var(--color-bg-secondary); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+.deep-refine-panel .chat-content-md pre { background: var(--color-bg-secondary); padding: 8px; border-radius: 4px; overflow-x: auto; margin: 6px 0; }
+.deep-refine-panel .chat-content-md pre code { background: none; padding: 0; }
+.deep-refine-panel .chat-content-md strong { font-weight: 700; }
+.deep-refine-panel .chat-msg.user .chat-content {
+  background: var(--color-active);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+
+.deep-refine-panel .chat-input-row { display: flex; gap: 8px; margin-bottom: 10px; align-items: flex-end; }
+.deep-refine-panel .chat-input-row .form-input { flex: 1; }
+.deep-refine-panel .chat-textarea {
+  font-family: var(--font-sans);
+  resize: vertical;
+  min-height: 44px;
+}
+
+/* DocRefineChat ("微调技术方案") shares the same composer layout as the
+   analyst chat. Its textarea previously had no panel-scoped rule, so on
+   desktop it fell back to rows=2 (~44px) — too small to draft a refinement
+   request in. Give it the same treatment as .deep-refine-panel and raise
+   the default height on wide screens; mobile keeps the compact, stacked
+   layout defined in the 768px block below. */
+.doc-refine-panel .chat-input-row { display: flex; gap: 8px; margin-bottom: 10px; align-items: flex-end; }
+.doc-refine-panel .chat-input-row .form-input { flex: 1; }
+.doc-refine-panel .chat-textarea {
+  font-family: var(--font-sans);
+  resize: vertical;
+  min-height: 44px;
+}
+
+/* Taller compose box on desktop so there's room to draft a refinement
+   request without scrolling inside the textarea. Mobile (≤768px) stays
+   compact — the stacked layout below already gives it full width and a
+   comfortable touch height. */
+@media (min-width: 769px) {
+  .deep-refine-panel .chat-textarea,
+  .doc-refine-panel .chat-textarea {
+    min-height: 120px;
+  }
+}
+
+/* Compact chat-message layout — distinguish user / AI by background tint +
+   a left border accent rather than a per-bubble icon, so the bubble stays
+   narrow on phones and the role label reads at a glance. */
+.deep-refine-panel .chat-msg {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left-width: 3px;
+}
+.deep-refine-panel .chat-msg.ai {
+  background: var(--color-parchment, var(--color-bg));
+  border-left-color: var(--color-primary);
+}
+.deep-refine-panel .chat-msg.user {
+  background: var(--color-active);
+  border-left-color: var(--color-accent-warm, var(--color-primary));
+}
+.deep-refine-panel .chat-msg.error {
+  background: #fef2f2;
+  border-left-color: var(--color-error);
+  color: var(--color-error);
+}
+
+.deep-refine-actions { display: flex; justify-content: flex-end; }
+
+/* Phase indicator */
+.phase-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--color-active);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+.phase-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  animation: blink 1s ease-in-out infinite;
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.file-list-preview {
+  margin-bottom: 8px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.file-list-preview pre {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+/* Branch selection modal — `.modal-overlay`, `.modal-box`, `.modal-field`,
+   `.modal-actions`, and the mobile bottom-sheet treatment all live in
+   index.css now (single canonical modal across the app). The branch modal
+   here uses `<div className="modal-overlay">` + `<div className="modal-box">`
+   like every other modal. */
+
+/* ── Pre-flight branch modal ─────────────────────────────────────────────
+   Re-skins the "开始开发" modal as a mission pre-flight checklist.
+   Visual signature: a monospace flight-strip status bar at the top
+   showing the configured path + execution target + ready indicator.
+   Three labeled sections (GIT / EXEC / STRATEGY) replace the flat field
+   list. Strategy toggles become card rows that show their consequence. */
+.preflight-box {
+  min-width: 480px;
+  max-width: 560px;
+  padding: 0;
+  overflow: hidden;            /* keep — clips the rounded corners */
+  display: flex;
+  flex-direction: column;
+  max-height: 88dvh;           /* cap height so the box never overflows the viewport */
+}
+/* Header / flight strip / launch bar stay pinned; only the body scrolls,
+   keeping the "启动会话" button always visible and clickable. */
+.preflight-header,
+.flight-strip,
+.preflight-launch { flex-shrink: 0; }
+.preflight-header {
+  padding: 20px 28px 16px;
+  border-bottom: 1px solid var(--color-border);
+  background: linear-gradient(180deg, var(--color-bg) 0%, var(--color-surface) 100%);
+}
+.preflight-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  color: var(--color-primary);
+  text-transform: uppercase;
+  margin-bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.preflight-eyebrow::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.18);
+}
+.preflight-title {
+  font-size: 19px;
+  font-weight: 600;
+  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+  color: var(--color-text);
+}
+.preflight-subtitle {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* Flight strip — the one signature element. A monospace HUD that
+   compresses git + exec + readiness into a single line the user can
+   scan before clicking launch. */
+.flight-strip {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 10px 28px;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.flight-strip::-webkit-scrollbar { display: none; }
+.flight-leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.flight-leg-label {
+  color: var(--color-text-muted);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.flight-leg-value {
+  color: var(--color-text);
+  font-weight: 600;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.flight-arrow {
+  margin: 0 10px;
+  color: var(--color-border);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.flight-sep {
+  margin: 0 4px;
+  color: var(--color-border);
+}
+.flight-ready {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-success);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+}
+.flight-ready-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.preflight-body {
+  padding: 18px 28px 8px;
+  overflow-y: auto;            /* only the content area scrolls */
+  flex: 1 1 auto;
+  min-height: 0;               /* allow the flex child to shrink so scrolling engages */
+}
+.preflight-section { margin-bottom: 20px; }
+.preflight-section:last-child { margin-bottom: 0; }
+.preflight-section-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.preflight-section-label::before {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 1px;
+  background: var(--color-text-muted);
+}
+.preflight-section .modal-field:last-child { margin-bottom: 0; }
+
+/* Field card — extends the rail+chip vocabulary that ModelSelect already
+   uses for the developer-stage picker to every editable field in the
+   pre-flight panel. One 4px section-tinted accent rail (Git = cyan,
+   Exec = violet, mirroring ModelSelect's developer/architect rails) on
+   the left, a 2-letter uppercase role chip (BASE / NEW / ENV), and a
+   monospace `form-input` value that fills the remaining row.
+
+   Without this wrapper the three branch/env fields fall through to the
+   bare browser-default <select>/<input> styling — they look alien next
+   to the ModelSelect card sitting two rows below them. The card is
+   intentionally a thin horizontal pill (one line, no card shadow) so it
+   never competes with the preflight-toggle cards below; the visual
+   hierarchy stays: section label → field card → toggle card → launch. */
+.preflight-field-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Section-tinted accent rail. Implemented as a ::before so it sits
+   inside the card's own border-radius and inherits the section color
+   from the modifier class — same trick ModelSelect uses for its stage
+   rail (analyst/architect/developer). */
+.preflight-field-card::before {
+  content: '';
+  display: block;
+  width: 4px;
+  align-self: stretch;
+  margin: -5px 0 -5px -12px;
+  border-radius: 6px 0 0 6px;
+  background: var(--color-border);
+  transition: background 0.18s ease;
+}
+.preflight-field-card--git::before  { background: #06b6d4; }
+.preflight-field-card--exec::before { background: #8b5cf6; }
+/* Hover/focus: nudge the border to the section tint so the user feels
+   which band they're acting on. Matches the focus affordance ModelSelect
+   already provides for the developer-stage picker. */
+.preflight-field-card--git:hover,
+.preflight-field-card--git:focus-within {
+  border-color: rgba(6, 182, 212, 0.45);
+  box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.18);
+}
+.preflight-field-card--exec:hover,
+.preflight-field-card--exec:focus-within {
+  border-color: rgba(139, 92, 246, 0.45);
+  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.18);
+}
+
+.preflight-field-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  flex: none;
+}
+/* Section-tinted chip background — same dual-color pattern as
+   ModelSelect's stage chip (analyst amber / architect violet /
+   developer cyan). Git chip pairs cyan with a soft tint so the chip
+   text stays legible; Exec chip pairs violet. */
+.preflight-field-card--git  .preflight-field-chip {
+  background: #cffafe;
+  color: #0e7490;
+}
+.preflight-field-card--exec .preflight-field-chip {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+/* The editable value fills the remaining row. Inherits font/border from
+   `form-input` (the same class ModelSelect uses) so all three fields +
+   the developer picker share one input style. Monospace is the right
+   voice here: branch names and execution targets are tokens, not prose. */
+.preflight-field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-family: var(--font-mono);
+  line-height: 1.4;
+  color: var(--color-text);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+/* Keep the native select arrow on <select> elements — the card already
+   carries the visual chrome, removing it would just confuse the user. */
+select.preflight-field-input {
+  cursor: pointer;
+  appearance: auto;
+}
+/* When the card is locked (coding in flight) grey out the whole pill
+   so the user can't accidentally change the branch mid-session. */
+.preflight-field-card:has(.preflight-field-input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: var(--color-hover);
+}
+.preflight-field-input:disabled {
+  cursor: not-allowed;
+  color: var(--color-text-muted);
+}
+
+/* Toggle card — replaces the bare checkboxes at the bottom of the
+   previous modal. Each card states its own consequence so the user
+   understands what changes when they toggle it. */
+.preflight-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  background: var(--color-surface);
+  margin-bottom: 8px;
+  user-select: none;
+}
+.preflight-toggle:last-child { margin-bottom: 0; }
+.preflight-toggle:hover {
+  background: var(--color-hover);
+}
+.preflight-toggle input[type="checkbox"] {
+  margin: 2px 0 0;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: var(--color-primary);
+  flex-shrink: 0;
+}
+.preflight-toggle-body { flex: 1; min-width: 0; }
+.preflight-toggle-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+  line-height: 1.4;
+}
+.preflight-field-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.preflight-toggle-desc {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+.preflight-toggle.is-checked {
+  border-color: var(--color-primary);
+  background: var(--color-active);
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+.preflight-toggle.is-checked .preflight-toggle-title {
+  color: var(--color-primary);
+}
+
+/* Launch bar — pinned at the bottom, separates the action from
+   the configuration so the eye lands on "start" after scanning the
+   sections above. */
+.preflight-launch {
+  padding: 14px 28px 18px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preflight-launch .btn-launch {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 11px 18px;
+  background: var(--color-primary);
+  color: #fff;
+  border: 1px solid var(--color-primary);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.preflight-launch .btn-launch:hover { background: var(--color-primary-hover); }
+.preflight-launch .btn-launch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.preflight-launch .btn-cancel {
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: 1px solid transparent;
+  font-size: 13px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.preflight-launch .btn-cancel:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+/* Mobile: collapse the pre-flight bands tighter; preserve bottom-sheet
+   slide-up but ensure the flight strip and toggles stay reachable. */
+@media (max-width: 768px) {
+  .preflight-box {
+    width: 100vw;
+    max-width: none;
+    min-width: 0;
+    border-radius: 16px 16px 0 0;
+    padding: 0;
+    max-height: 90dvh;
+    /* fixed shell (matches desktop): the box itself does not scroll so
+       the launch bar stays pinned to the bottom; .preflight-body scrolls. */
+    overflow: hidden;
+  }
+  .preflight-box::before {
+    content: '';
+    display: block;
+    flex-shrink: 0;
+    width: 36px;
+    height: 4px;
+    background: var(--color-border);
+    border-radius: 2px;
+    margin: 4px auto 0;
+  }
+  .preflight-header { padding: 14px 18px 12px; }
+  .preflight-title { font-size: 17px; }
+  .flight-strip { padding: 9px 18px; font-size: 10px; }
+  .flight-leg-value { max-width: 90px; }
+  .preflight-body { padding: 14px 18px 6px; }
+  /* Field cards: keep chip + input on one line on mobile — the chip
+     shrinks and the input just gets more room. */
+  .preflight-field-card { padding: 5px 10px; }
+  .preflight-field-card::before {
+    margin-left: -10px;
+    margin-right: 0;
+  }
+  .preflight-launch {
+    padding: 12px 18px calc(16px + var(--sab));
+    flex-direction: column;
+    gap: 8px;
+  }
+  .preflight-launch .btn-launch,
+  .preflight-launch .btn-cancel {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+/* Analyze progress banner */
+.analyze-progress-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%);
+  color: white;
+  padding: 10px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 12px;
+  animation: fadeIn 0.3s ease;
+}
+.analyze-spinner { font-size: 15px; flex-shrink: 0; animation: pulse 1.5s ease-in-out infinite; }
+.analyze-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.95; }
+.analyze-banner-hint { font-size: 11px; opacity: 0.75; flex-shrink: 0; white-space: nowrap; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Chat analyze indicator inside DeepRefineChat */
+.chat-analyze-indicator {
+  font-size: 12px;
+  color: #7C3AED;
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Adjust panel */
+.adjust-panel {
+  border-top: 1px solid var(--color-border);
+  padding-top: 16px;
+}
+.adjust-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  resize: vertical;
+  min-height: 68px;
+}
+.adjust-textarea:focus { outline: none; border-color: var(--color-primary); }
+
+/* Stage stepper (three-role gate) */
+.stage-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 16px 0 20px;
+  padding: 12px 16px;
+  background: var(--color-bg-elevated, #f8fafc);
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 10px;
+}
+.stage-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-text-muted, #94a3b8);
+  white-space: nowrap;
+}
+.stage-step.active {
+  color: var(--color-primary, #4f46e5);
+  font-weight: 600;
+  /* The active stage is the user's current focus — give it a subtle pill
+     background so it pops without screaming. */
+  background: rgba(79, 70, 229, 0.06);
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+.stage-step.done { color: var(--color-success, #10b981); }
+.stage-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--color-active, #eef2ff);
+  color: var(--color-primary, #4f46e5);
+  flex-shrink: 0;
+}
+.stage-step.done .stage-num {
+  background: var(--color-success-soft, #d1fae5);
+  color: var(--color-success-deep, #047857);
+}
+/* Stage-sep is now an SVG arrow (IconArrowRight) instead of a literal →,
+   so the styling only handles color + alignment instead of glyph metrics. */
+.stage-sep {
+  color: var(--color-text-muted, #cbd5e1);
+  margin: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+/* Effective-model badge shown beside each stage label when the stage has run.
+   Empty values are not rendered, so historical rows (pre-feature) stay clean. */
+.stage-model-tag {
+  margin-left: 8px;
+  padding: 2px 8px;
+  background: rgba(79, 70, 229, 0.08);
+  color: var(--color-primary, #4f46e5);
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.stage-model-tag .stage-model-cfg {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-model-tag svg {
+  /* the inline robot glyph is 13px; nudge up so it optically centers inside
+     the 11px text baseline (the row otherwise looks slightly off-center) */
+  margin-top: -1px;
+}
+
+/* Per-stage timing badge — mirrors .stage-model-tag but in a neutral slate so
+   it reads as a metric, not a model. Rendered only when the stage has a
+   measured span. */
+.stage-time-tag {
+  margin-left: 6px;
+  padding: 2px 8px;
+  background: rgba(100, 116, 139, 0.10);
+  color: var(--color-text-muted, #64748b);
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.stage-time-tag svg { margin-top: -1px; }
+
+/* ── Merge / PR step ─────────────────────────────────────────────── */
+.merge-section {
+  margin-top: 16px;
+  padding: 12px 16px;
+  background: var(--color-bg-elevated, #f8fafc);
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 10px;
+}
+.merge-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Inline status row inside `.merge-section` — currently used by the
+   "隔离开发目录 / path / 清理" line. Sits as a horizontal row on
+   desktop; the mobile media block below restacks the three children
+   into label / path-card / button so neither fights for space on
+   phones. */
+.merge-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--color-text-secondary, #64748b);
+  flex-wrap: wrap;
+}
+/* The worktree-path `<code>` can be a long absolute path (e.g.
+/Users/x/worktrees/req_<8hex>) that overruns its flex sibling and
+forces a horizontal page scroll. Break the path everywhere a wrap is
+allowed so the row collapses cleanly on every viewport. */
+.merge-hint code {
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}
+
+/* ── WorktreePathHint (developing / done stages) ─────────────────
+   The previous bare `.merge-hint--worktree` was a flat three-row label +
+   code + button combo. The new component renders four regions:
+     [label] [path] [actions: 📋 复制路径 / 📂 打开 / 🧹 清理]
+   Desktop: single row, label stays compact, path takes the remaining
+   space, actions pin to the right. Mobile: stack into three rows so
+   the action buttons get their own touch targets and the path
+   wraps cleanly underneath the label. */
+.merge-hint--worktree {
+  align-items: center;
+}
+.merge-hint-label {
+  flex-shrink: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.merge-hint-path {
+  flex: 1 1 240px;
+  /* Above the global `.merge-hint code` rule, the path here lives in
+     a card-like surface with a left accent so it reads as the focal
+     element of the row. word-break is inherited from `.merge-hint code`
+     so long POSIX / Windows paths still wrap. */
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 6px 10px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  align-self: center;
+}
+.merge-hint-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  flex-shrink: 0;
+}
+.merge-hint-btn { min-height: 32px; }
+.merge-hint-btn--danger { color: var(--color-error); }
+/* Inline toast that appears next to the action buttons after a copy.
+   Uses the existing surface tokens so it reads as a confirmation
+   surface rather than a new visual element. Animates in to draw the
+   eye; auto-dismisses after 1.8s (handled in the component). */
+.merge-hint-toast {
+  font-size: 12px;
+  color: var(--color-primary);
+  background: var(--color-active);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  padding: 3px 9px;
+  font-weight: 500;
+  animation: merge-hint-toast-in 0.18s ease-out;
+}
+@keyframes merge-hint-toast-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.merge-modal .merge-hint {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--color-text-muted, #64748b);
+  margin: 8px 0 4px;
+}
+.merge-modal .merge-files {
+  margin: 4px 0 12px;
+  font-size: 12px;
+  background: var(--color-bg, #fff);
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.merge-modal .merge-files ul { margin: 6px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; }
+.merge-modal .merge-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin: 8px 0 4px;
+  cursor: pointer;
+}
+.merge-warn {
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  margin: 8px 0;
+}
+
+.conflict-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-radius: 8px;
+}
+.conflict-title { font-weight: 600; color: #b45309; margin-bottom: 6px; }
+.conflict-file-list { margin: 0 0 8px 0; padding-left: 18px; max-height: 140px; overflow: auto; }
+.conflict-file { font-size: 12px; color: var(--color-text, #334155); }
+.conflict-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.merge-panel {
+  margin-top: 12px;
+  max-height: 240px;
+  overflow: auto;
+}
+.coding-line-conflict { color: #b45309; font-weight: 500; }
+.coding-line-pr_link { color: var(--color-success, #10b981); word-break: break-all; }
+
+.pr-link-btn {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  background: var(--color-success, #10b981);
+  color: #fff;
+  border: none;
+}
+.pr-link-btn:hover { filter: brightness(0.95); }
+
+/* ── 追问 / 调整历史 ── Vertical list of per-invocation rows below the
+   token-usage table. Each card carries the same amber left rail as the
+   `.adjust-composer` so the two read as siblings of the same stage.
+   Mobile: the head row (index + stage + model + time) wraps into two
+   rows so the long model id doesn't push the timestamp off-screen;
+   the model `<code>` switches from inline-ellipsis to break-all to
+   match the wider tables above. */
+.adjust-history { margin-top: 14px; }
+.adjust-history-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 6px;
+  color: var(--color-text);
+}
+.adjust-history-list {
+  display: grid;
+  gap: 8px;
+}
+.adjust-history-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left: 4px solid #F59E0B;
+  border-radius: 6px;
+  padding: 10px 12px;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+}
+.adjust-history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  min-width: 0;
+}
+.adjust-history-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  /* Allow children (the long model <code> in particular) to wrap rather
+     than push the timestamp past the card edge. */
+  flex-wrap: wrap;
+}
+.adjust-history-index {
+  background: #F59E0B;
+  color: #FFFFFF;
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-weight: 700;
+  font-size: 11px;
+  flex: none;
+}
+.adjust-history-stage {
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+.adjust-history-model {
+  font-size: 11px;
+  word-break: break-all;
+}
+.adjust-history-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  flex: none;
+}
+.adjust-history-summary {
+  background: #FFFBEB;
+  border: 1px dashed #F59E0B;
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #1E293B;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.adjust-history-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+}
+.adjust-history-stats strong { color: var(--color-text); }
+.adjust-history-stat-muted { color: var(--color-text-muted); }
+.adjust-history-stat-cost {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+@media (max-width: 768px) {
+  /* On phones the head row's left cluster (index + stage + model) can
+     outgrow half the card. Push the timestamp to its own line so the
+     model id gets the full width to wrap. */
+  .adjust-history-head { flex-wrap: wrap; }
+  .adjust-history-head-left { flex-basis: 100%; }
+  .adjust-history-time { margin-left: auto; }
+  .adjust-history-card { padding: 10px; }
+}
+
+/* ── 追加调整 composer ── A compact card around the follow-up input that
+   resumes the prior coding session. Surfaces the --resume behavior inline so
+   the user knows only their message is sent. */
+.adjust-composer {
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.adjust-composer:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+}
+.adjust-composer-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.adjust-composer-header .ac-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.adjust-composer-header .ac-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-primary);
+  background: var(--color-active);
+  padding: 2px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.ac-textarea {
+  width: 100%;
+  min-height: 60px;
+  resize: vertical;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+}
+.ac-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  background: var(--color-surface);
+}
+.ac-textarea::placeholder { color: var(--color-text-muted); }
+.adjust-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ac-hint {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+/* Optional "读取项目知识库" step panel (architect / developer cards). Rendered
+   only when the user opted in and the backend emitted a "knowledge" event. */
+.knowledge-read-panel {
+  background: var(--color-surface, #fff);
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-left: 3px solid var(--color-primary, #4F46E5);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+.knowledge-read-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--color-text);
+}
+.knowledge-read-link {
+  text-decoration: none;
+  padding: 2px 8px;
+  font-size: 12px;
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 6px;
+  color: var(--color-primary, #4F46E5);
+  background: var(--color-bg, #fff);
+}
+.knowledge-read-count {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--color-text-muted, #64748B);
+}
+.knowledge-read-empty {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--color-text-muted, #64748B);
+}
+.knowledge-read-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.knowledge-read-tag {
+  display: inline-block;
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: #EEF2FF;
+  color: #4F46E5;
+  border: 1px solid #E0E7FF;
+}
+
+/* ── Mobile ────────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .req-detail h1 { font-size: 18px; }
+
+  .tab-btn {
+    flex-shrink: 0;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  /* Stage stepper: vertical compact list. Each step gets its own row so
+     the active one is the only one with strong visual presence, matching
+     the wizard stepper pattern. The model-tag wraps to a second line. */
+  .stage-stepper {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px;
+  }
+  .stage-step {
+    width: 100%;
+    flex-wrap: wrap;
+    font-size: 13px;
+    padding: 8px 10px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+  }
+  .stage-step.active {
+    background: var(--color-parchment, var(--color-surface));
+    border-color: var(--color-primary);
+  }
+  .stage-step.done { border-color: rgba(16, 185, 129, 0.4); }
+  .stage-sep { display: none; }
+  .stage-model-tag { width: 100%; margin-left: 0; margin-top: 4px; }
+
+  .confirm-panel {
+    flex-direction: column;
+    gap: 8px;
+  }
+  /* Stack / grid distribution comes from the shared `.stack-mobile` and
+     `.btn-row-2col` utilities (index.css). The composer footer also picks
+     up `.stack-mobile` so the hint and send button don't crowd each other
+     under the iOS keyboard. */
+
+  .deep-refine-panel .chat-panel {
+    /* Use calc(100dvh - 380px) so chat stays usable on phones without
+       scrolling under the keyboard. The 380px accounts for header + tab
+       bar + composer + safe-area; min-height keeps it from collapsing on
+       tiny landscape windows. */
+    max-height: none;
+    height: calc(100dvh - 380px);
+    min-height: 200px;
+  }
+
+  .deep-refine-panel .chat-input-row,
+  .doc-refine-panel .chat-input-row {
+    /* Stack input + send button vertically on mobile so the textarea gets
+       full width and the button doesn't sit underneath the keyboard. */
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .deep-refine-panel .chat-input-row .form-input,
+  .doc-refine-panel .chat-input-row .form-input { width: 100%; }
+  .deep-refine-panel .chat-input-row .btn,
+  .doc-refine-panel .chat-input-row .btn { width: 100%; }
+
+  .coding-panel {
+    max-height: 360px;
+  }
+
+  .adjust-composer-footer .ac-hint { margin-bottom: 4px; }
+
+  /* Header row: title + 「续接原开发会话」tag + ModelSelect picker.
+     On desktop these sit on one line with the picker right-aligned; on
+     phones the picker has a hard 280px minimum width (chip + two
+     selects at min-width 120/160) so it pushes the whole row wider
+     than the viewport. Wrap the row and let the picker take its own
+     full-width line. */
+  .adjust-composer-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  /* Title + the "续接原开发会话 · 仅携带本指令" tag share the first row
+     on phones. Without these overrides the long tag (13 Chinese glyphs
+     + middle dot) stays `white-space: nowrap` and adds ~170px to the
+     row — combined with the 220px ModelSelect on the same line, the
+     whole header overflows the 360px viewport and the page grows a
+     horizontal scrollbar. Letting the tag wrap inside its pill and
+     letting title/tag each shrink to their natural content width
+     keeps the row within the viewport. The picker gets its own line
+     via the `> div:last-child` rule below. */
+  .adjust-composer-header .ac-title {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .adjust-composer-header .ac-tag {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    line-height: 1.4;
+  }
+  .adjust-composer-header > div:last-child {
+    width: 100%;
+    margin-left: 0 !important;
+  }
+  /* The tag + title can wrap if the line gets tight, but the picker
+     gets its own row thanks to the rule above. */
+
+  /* Token usage table — let the model `<code>` wrap inside its card so
+     long model names (e.g. claude-3-5-sonnet-20240620) don't get
+     truncated at 160px on a 360px-wide phone. */
+  .usage-section .pr-branch {
+    max-width: none;
+    white-space: normal;
+    word-break: break-all;
+  }
+
+  /* Session id row: stack the long <code> on its own line on narrow
+     screens so the copy button doesn't push the id out of view. */
+  .session-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .session-row .session-stage {
+    flex-basis: 100%;
+    margin-bottom: 4px;
+  }
+  .session-row .session-id {
+    flex-basis: calc(100% - 80px);
+    white-space: normal;
+    word-break: break-all;
+  }
+  .session-row .session-copy {
+    flex: 0 0 auto;
+  }
+
+  /* Compact meta tag row at the top of the detail — drop the project
+     chip on narrow screens (it's already in the breadcrumb above) and
+     shrink the priority tag. Project + agent-server badges get
+     `white-space: normal` here so a long name can wrap inside the chip
+     instead of pushing other chips off-screen; the other chips in this
+     row keep nowrap because their labels never grow past 6 characters. */
+  .detail-meta {
+    gap: 6px;
+  }
+  .project-tag { font-size: 11px; padding: 2px 8px; white-space: normal; word-break: break-all; max-width: 100%; }
+  /* Same narrow-screen compaction as project-tag: the agent-server badge
+     would otherwise overflow on a 360px viewport. */
+  .agent-server-badge { font-size: 11px; padding: 2px 8px; white-space: normal; max-width: 100%; }
+  /* Claude status pill is `inline-flex` and never wrapped by default,
+     so on a 360px viewport it shoves the project tag off-screen. Let
+     it wrap and shrink like the other chips in this row. */
+  .detail-meta .claude-status {
+    max-width: 100%;
+    flex-shrink: 1;
+    white-space: normal;
+    line-height: 1.4;
+  }
+
+  /* The right-side actions cluster (`编辑 / 删除`) sits in an inline-flex
+     wrapper that originally had a fixed `margin-left:auto` — on phones
+     that pushed them past the viewport edge. Let the whole header wrap
+     and pin the action group to the right of the next row. */
+  .detail-header { flex-wrap: wrap; gap: 8px; }
+  .detail-header > div:last-child {
+    width: 100%;
+    justify-content: flex-end;
+    margin-left: 0 !important;
+  }
+
+  /* merge-section: the worktree path `<code>` is a long absolute path
+     that breaks the flex row on phones. Let the row stack into three
+     lines (label / wrapped path / cleanup button) so neither the path
+     nor the button fights for space. The desktop rule keeps them on
+     one line. */
+  .merge-hint {
+    flex-wrap: wrap;
+    align-items: stretch !important;
+  }
+  .merge-hint > span:first-child {
+    flex: 0 0 100%;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    font-weight: 600;
+  }
+  .merge-hint code {
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    flex: 1 1 100%;
+    font-size: 12px;
+    background: var(--color-bg);
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border);
+  }
+  .merge-hint > button {
+    flex: 1 1 100%;
+    margin-top: 8px;
+    min-height: 44px;
+  }
+
+  /* WorktreePathHint: collapse the row into three vertical bands —
+     label, path card, action buttons — so neither the long path nor
+     the three small buttons fight for horizontal space. Each action
+     button still gets `flex: 1 1 calc(50% - 4px)` so the two most-used
+     ones (📋 复制路径 / 📂 打开) stay side-by-side while 🧹 清理 drops
+     to its own line below. */
+  .merge-hint--worktree {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .merge-hint-label {
+    font-size: 12px;
+    color: var(--color-text-secondary);
+  }
+  .merge-hint-path {
+    flex-basis: 100%;
+  }
+  .merge-hint-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .merge-hint-actions .merge-hint-btn {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+    min-height: 40px;
+  }
+  .merge-hint-actions .merge-hint-btn--danger {
+    flex-basis: 100%;
+  }
+  .merge-hint-toast {
+    flex-basis: 100%;
+    text-align: center;
+    margin-top: 2px;
+  }
+}
+
+/* ── Mobile sticky CTA bar (shared by detail pages) ─────────────
+   Pages that have a primary action buried deep inside a long scrolling
+   section can wrap it in `.mobile-cta-bar` to make it stick to the
+   bottom on phones. The bar reserves the safe-area at the bottom so
+   the home indicator stays clear. */
+@media (max-width: 768px) {
+  .mobile-cta-bar {
+    position: sticky;
+    bottom: var(--tabbar-h);
+    background: var(--color-surface);
+    padding: 10px 14px calc(10px + var(--sab));
+    margin: 16px -14px 0;
+    border-top: 1px solid var(--color-border);
+    box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.04);
+    z-index: 5;
+  }
+  .mobile-cta-bar > * { min-height: 44px; width: 100%; }
+}
+
+/* ── SSE panel fullscreen toggle ───────────────────────────────
+   `.is-fullscreen` is added to an SSE output container (`.chat-panel`,
+   `.coding-panel`, `.tool-log`, etc.) when the user activates the
+   fullscreen button. The visual is a CSS-only transform — React state,
+   refs, and the live EventStream are preserved, so the SSE feed keeps
+   flowing uninterrupted. Pair with the close button rendered inside
+   the panel itself (or with Esc) to exit.
+
+   For the wizard Chat panels (`.chat-panel-stack`) the immersive
+   fullscreen includes the composer + context-usage bar so the user can
+   keep typing without leaving the focused view. Inside the stack:
+     `.chat-panel` becomes a flex item that fills remaining height and
+       scrolls on its own.
+     `.chat-input-row` and `.ContextUsageBar` become flex items that
+       sit at the bottom of the stack.
+   The mobile `.composer-sticky` rule is intentionally cancelled while
+   fullscreen so the composer doesn't fight the viewport-anchored
+   positioning. */
+
+.chat-panel-stack { display: block; }
+.chat-panel-stack.is-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  padding: 32px 28px !important;
+  background: #ffffff !important;
+  color: #1e293b;
+  overflow: hidden !important;
+  box-shadow: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+.chat-panel-stack.is-fullscreen > .chat-panel {
+  /* Inside the fullscreen stack the chat history becomes a flex item
+     that fills the remaining vertical space and scrolls on its own,
+     so the composer + context bar stay anchored to the bottom. */
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none !important;
+  height: auto !important;
+  overflow-y: auto !important;
+  border-color: var(--color-border) !important;
+  border-radius: 8px !important;
+  margin-bottom: 16px !important;
+  background: var(--color-bg) !important;
+}
+.chat-panel-stack.is-fullscreen > .chat-input-row {
+  /* Cancel the mobile `.composer-sticky` so the composer sits naturally
+     at the bottom of the flex stack instead of fighting the viewport. */
+  position: static !important;
+  flex-shrink: 0;
+}
+.chat-panel-stack.is-fullscreen > .ContextUsageBar {
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .chat-panel-stack.is-fullscreen {
+    padding: 24px 16px calc(24px + var(--sab)) !important;
+  }
+}
+.fullscreen-toggle-btn {
+  /* matches .btn .btn-sm but keeps a dedicated class so future tweaks
+     (icon-only / hover / focus ring) don't ripple through every toolbar */
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.is-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  padding: 32px 28px !important;
+  background: #0f172a !important;          /* matches the coding panel dark bg */
+  color: #e2e8f0;
+  overflow-y: auto !important;
+  box-shadow: none !important;
+}
+
+/* Light-theme chat panels (deep-refine / doc-refine chat-panel) need a
+   light surface when fullscreen, otherwise the message bubble bg clashes. */
+.chat-panel.is-fullscreen {
+  background: #ffffff !important;
+  color: #1e293b;
+}
+
+/* Completed design body is a light Markdown surface; fullscreen it on a light
+   background so the dark Markdown text stays legible (the default .is-fullscreen
+   dark bg would clash). */
+.design-content.is-fullscreen {
+  background: #ffffff !important;
+  color: #1e293b;
+}
+
+/* Floating "exit fullscreen" affordance rendered inside the panel
+   while it is fullscreen — the panel's own toolbar is no longer in
+   view once the container goes fixed. */
+.fullscreen-close-btn {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10000;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+.fullscreen-close-btn:hover {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+@media (max-width: 768px) {
+  .is-fullscreen {
+    padding: 24px 16px calc(24px + var(--sab)) !important;
+  }
+  .fullscreen-close-btn {
+    top: 12px;
+    right: 12px;
+    padding: 8px 12px;     /* larger tap target on touch */
+    min-height: 36px;
+  }
+}
+
+/* All modals use the canonical `.modal-overlay` + `.modal-box` shell (with
+   `.modal-header` / `.modal-body`) from index.css, which caps height at 88dvh
+   and scrolls its content so action buttons stay reachable on short viewports. */
+
+/* ── Mobile token receipt ──────────────────────────────────────────────────
+   The desktop `<table class="pr-table table-cards">` is the canonical view;
+   below 768px it gets swapped for a "receipt" layout — one hero card with
+   the grand total + segmented cost bar, then one card per stage with a thin
+   left stripe in the stage's accent color. Hidden on desktop so the desktop
+   table continues to render unchanged. */
+.usage-receipt { display: none; }
+
+@media (max-width: 768px) {
+  /* On mobile the table is replaced by the receipt — keep the table markup
+     in the DOM for accessibility / data, but don't render it. */
+  .usage-section .pr-table,
+  .usage-section .usage-table-caption { display: none; }
+
+  .usage-receipt { display: block; }
+
+  /* ── Hero card ──────────────────────────────────────────────────────── */
+  .usage-receipt-hero {
+    position: relative;
+    background: linear-gradient(180deg, var(--color-parchment, #FDFCF8) 0%, #FFFFFF 100%);
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    padding: 18px 18px 16px;
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+  .usage-receipt-hero::before {
+    /* faint dashed tear-line along the bottom — the receipt metaphor */
+    content: '';
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 6px;
+    background-image: linear-gradient(90deg, var(--color-border) 50%, transparent 50%);
+    background-size: 8px 1px;
+    background-repeat: repeat-x;
+    background-position: 0 50%;
+    opacity: 0.55;
+    pointer-events: none;
+  }
+  .usage-receipt-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--color-text-muted);
+    margin-bottom: 6px;
+  }
+  .usage-receipt-total {
+    font-family: var(--font-mono);
+    font-size: 30px;
+    line-height: 1.1;
+    font-weight: 700;
+    color: var(--color-text);
+    letter-spacing: -0.4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .usage-receipt-meta {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .usage-receipt-dot {
+    color: var(--color-text-muted);
+    opacity: 0.5;
+  }
+  .usage-receipt-cache {
+    color: var(--color-success, #10B981);
+    font-weight: 600;
+  }
+  .usage-receipt-bar {
+    margin-top: 14px;
+    display: flex;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--color-bg);
+  }
+  .usage-receipt-bar-seg {
+    height: 100%;
+    transition: width 320ms ease-out;
+  }
+  .usage-receipt-bar-seg:not(:last-child) {
+    /* hairline divider between segments — keeps the segments readable when
+       colors are close (e.g. violet refine_doc next to architect_design) */
+    border-right: 1px solid var(--color-surface, #FFFFFF);
+  }
+  .usage-receipt-legend {
+    margin-top: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+  }
+  .usage-receipt-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .usage-receipt-legend-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .usage-receipt-legend-icon {
+    /* matches the legend swatch height so the icon and color chip sit on
+       the same baseline — keeps the legend tidy next to mixed CJK + digits */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .usage-receipt-legend-pct {
+    font-family: var(--font-mono);
+    color: var(--color-text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── Per-stage cards ────────────────────────────────────────────────── */
+  .usage-receipt-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .usage-receipt-card {
+    position: relative;
+    background: var(--color-surface, #FFFFFF);
+    border: 1px solid var(--color-border);
+    border-left: 4px solid var(--accent, var(--color-primary));
+    border-radius: 10px;
+    padding: 14px 14px 12px 16px;
+    overflow: hidden;
+  }
+  .usage-receipt-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .usage-receipt-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .usage-receipt-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--accent, var(--color-primary)) 12%, transparent);
+    flex-shrink: 0;
+  }
+  .usage-receipt-card-label {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-text);
+  }
+  .usage-receipt-card-cost {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--accent, var(--color-primary));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .usage-receipt-card-sub {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--color-text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .usage-receipt-card-model {
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 180px;
+  }
+  .usage-receipt-card-dot { color: var(--color-text-muted); }
+  .usage-receipt-card-bar {
+    margin-top: 10px;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--color-bg);
+    overflow: hidden;
+  }
+  .usage-receipt-card-bar-fill {
+    height: 100%;
+    background: var(--accent, var(--color-primary));
+    border-radius: 999px;
+    transition: width 320ms ease-out;
+  }
+  .usage-receipt-card-stats {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 12px;
+    font-size: 12px;
+  }
+  .usage-receipt-card-stat {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    border-bottom: 1px dashed var(--color-border);
+    padding-bottom: 4px;
+  }
+  .usage-receipt-card-stat-label {
+    font-size: 11px;
+    color: var(--color-text-muted);
+  }
+  .usage-receipt-card-stat-value {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--color-text);
+    font-variant-numeric: tabular-nums;
+  }
+  .usage-receipt-card-cache {
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Honor the OS "reduce motion" preference for the bar fill transition —
+     keeps the receipt quiet for users who don't want animation. */
+  @media (prefers-reduced-motion: reduce) {
+    .usage-receipt-bar-seg,
+    .usage-receipt-card-bar-fill { transition: none; }
+  }
+}
+
+/* ── Sub-task panel ──────────────────────────────────────────────
+   Sits inside the developer stage after CodingChat / adjust-coder.
+   Visual signature: a 3px left accent stripe per card that mirrors the
+   status color, evoking a git-branch reference — every child agent is a
+   fork off the main agent. Token system mirrors .detail-section (surface +
+   border + 8px radius) so the panel reads as the same family, just with a
+   status-stripe accent that the rest of the page lacks. */
+
+.subtask-panel {
+  margin-top: 16px;
+  padding: 20px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.subtask-panel-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 14px;
+}
+
+.subtask-panel-header h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.subtask-hint-mini {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.subtask-hint {
+  padding: 14px 16px;
+  background: var(--color-bg);
+  border: 1px dashed var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.subtask-hint em {
+  display: block;
+  margin-top: 4px;
+  font-style: normal;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* ── Create form ── */
+
+.subtask-create {
+  margin-bottom: 16px;
+}
+
+.subtask-create-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.subtask-error {
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+/* ── List ── */
+
+.subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.subtask-loading,
+.subtask-empty-list {
+  padding: 14px 16px;
+  background: var(--color-bg);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+/* ── Card ──
+   Card uses a 3px status stripe on the left (the signature element) and a
+   muted body card to the right. Hover state deepens the border so the user
+   sees the click target even though only the header is the click handler. */
+
+.subtask-card {
+  display: flex;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.subtask-card:hover { border-color: #CBD5E1; }
+
+/* Status stripe: 3px wide, full card height. Color drives the visual
+   identity more than the chip — the stripe is always rendered even when
+   the chip is clipped on mobile. */
+.subtask-card::before {
+  content: "";
+  flex: 0 0 3px;
+  background: var(--subtask-stripe, var(--color-border));
+}
+
+.subtask-card-pending { --subtask-stripe: var(--color-text-muted); }
+.subtask-card-running { --subtask-stripe: var(--color-primary); }
+.subtask-card-done    { --subtask-stripe: var(--color-success); }
+.subtask-card-error   { --subtask-stripe: var(--color-error); }
+
+.subtask-card > * { flex: 1 1 auto; min-width: 0; }
+
+/* Running gets a slow ambient pulse so the eye finds the live card
+   without being distracting. Honors prefers-reduced-motion. */
+.subtask-card-running {
+  animation: subtask-running-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes subtask-running-pulse {
+  0%, 100% { background: var(--color-surface); }
+  50%      { background: #FAFBFF; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subtask-card-running { animation: none; }
+}
+
+.subtask-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subtask-card-header:hover { background: var(--color-hover); }
+
+/* Status chip — compact pill in the upper-left of each card. */
+.subtask-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.subtask-chip-pending { background: #F1F5F9; color: var(--color-text-secondary); }
+.subtask-chip-running { background: var(--color-active); color: var(--color-primary); }
+.subtask-chip-done    { background: #ECFDF5; color: var(--color-success); }
+.subtask-chip-error   { background: #FEF2F2; color: var(--color-error); }
+
+.subtask-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtask-card-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.subtask-card-toggle {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  width: 14px;
+  text-align: center;
+}
+
+.subtask-card-body {
+  padding: 0 16px 14px 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.subtask-card-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 0 8px 0;
+}
+
+.subtask-copy-btn {
+  font-size: 11px;
+  padding: 4px 10px;
+  color: var(--color-text-secondary);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.subtask-copy-btn:hover { background: var(--color-hover); }
+
+.subtask-artifact {
+  background: var(--color-bg);
+  border-radius: 6px;
+  padding: 14px 16px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-text);
+  overflow-x: auto;
+}
+
+/* Markdown body inside the artifact: keep the same rhythm as the rest
+   of RequirementDetail's markdown surfaces (16/13/24/8 etc). */
+.subtask-artifact > * + * { margin-top: 10px; }
+.subtask-artifact h1 { font-size: 16px; font-weight: 600; margin-top: 14px; }
+.subtask-artifact h2 { font-size: 14px; font-weight: 600; margin-top: 12px; }
+.subtask-artifact h3 { font-size: 13px; font-weight: 600; margin-top: 10px; }
+.subtask-artifact code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: #F1F5F9;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.subtask-artifact pre {
+  background: #0F172A;
+  color: #E2E8F0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.subtask-artifact pre code { background: none; color: inherit; font-size: 12px; }
+.subtask-artifact ul,
+.subtask-artifact ol { padding-left: 22px; }
+.subtask-artifact li + li { margin-top: 4px; }
+.subtask-artifact blockquote {
+  border-left: 3px solid var(--color-border);
+  padding: 4px 12px;
+  color: var(--color-text-secondary);
+  background: #F8FAFC;
+}
+
+.subtask-empty {
+  padding: 14px 16px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+/* Live log mirror — keep parity with SubTaskPanel's palette so the user
+   reads the running card and the artifact the same way. Single source of
+   truth lives in SubTaskPanel.css (see palette doc-comment block);
+   any new event type added there MUST be mirrored here. */
+.subtask-log {
+  padding: 12px 14px;
+  background: #0F172A;
+  color: #E2E8F0;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.subtask-log-phase { color: #7DD3FC; margin-bottom: 6px; }
+.subtask-log-phase .subtask-log-phase { margin-bottom: 2px; }
+.subtask-log-tool_call { color: #A78BFA; font-weight: 600; }
+.subtask-log-tool_result { color: #94A3B8; }
+.subtask-log-message { color: #E2E8F0; margin: 6px 0; white-space: pre-wrap; }
+.subtask-log-result  { color: #FDE68A; font-style: italic; margin: 6px 0; }
+.subtask-log-error   { color: #FCA5A5; font-weight: 600; border-left: 3px solid #EF4444; padding-left: 6px; margin: 6px 0; }
+.subtask-log-done    { color: #6EE7B7; font-weight: 600; margin: 6px 0; }
+.subtask-log-warning    { color: #FBBF24; font-weight: 600; margin: 6px 0; }
+.subtask-log-user_input { color: #94A3B8; margin: 6px 0; }
+.subtask-log-knowledge  { color: #5EEAD4; margin: 6px 0; }
+.subtask-log-empty   {
+  padding: 14px;
+  color: #94A3B8;
+  text-align: center;
+  font-style: italic;
+}
+
+/* ── Mobile ──
+   Stack the create-row so the button is full-width under the textarea,
+   same pattern as .adjust-composer / .stack-mobile. Status chips and
+   meta collapse cleanly via the existing flex wrap on the header. */
+@media (max-width: 768px) {
+  .subtask-panel { padding: 16px; }
+  .subtask-panel-header h3 { font-size: 14px; }
+  .subtask-hint-mini { font-size: 11px; }
+
+  .subtask-create-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .subtask-create-row .btn { width: 100%; }
+
+  .subtask-card-header {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+  .subtask-card-title { font-size: 13px; }
+  .subtask-card-meta { font-size: 10px; flex-basis: 100%; padding-left: 4px; }
+
+  .subtask-card-body { padding: 0 12px 12px 12px; }
+  .subtask-artifact { padding: 12px; font-size: 12px; }
+  .subtask-log { max-height: 240px; font-size: 11px; }
+}
+
+/* ── Design doc collapse (long plans default to collapsed, expandable on click) ──
+   Lives at the end of the file so it follows the design-section/toolbar block
+   styles defined above. Uses --color-surface because .detail-section (the
+   wrapper around .design-section) has background: var(--color-surface); the
+   fade mask has to blend into that card surface, not the page background. */
+.design-content {
+  display: block;
+  transition: max-height 0.25s ease;
+  overflow: hidden;
+  position: relative;
+}
+.design-content-collapsed {
+  max-height: 320px; /* ≈ 6 lines of markdown + padding */
+}
+.design-content-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--color-surface, #ffffff));
+  pointer-events: none;
+}
+/* Avoid the fade mask clipping the last child's text. Only applies when the
+   container is in the collapsed state; existing .md-prose (markdown typography)
+   and .analysis-block padding/margin are otherwise untouched. */
+.design-content-collapsed > *:last-child { padding-bottom: 16px; }
+
+.design-toggle-btn {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.design-toggle-btn:hover {
+  background: var(--color-hover, rgba(79, 70, 229, 0.06));
+  border-color: var(--color-primary);
+}
+
+/* ──────────────────────────────────────────────────────────────────────
+   Spec card — 需求背景
+   The brief pinned to the workbench. Distinct from the digital cards
+   below by leaning on --color-parchment (defined in index.css, previously
+   scoped to mobile-only) and a faint indigo margin line down the left,
+   like a ruled notebook margin. Avoids the cream+terracotta AI default
+   by staying near-white with a single muted indigo accent. Typography
+   uses a slightly looser tracking so Chinese reads as written-not-typed.
+   ────────────────────────────────────────────────────────────────────── */
+.spec-card {
+  position: relative;
+  margin-bottom: 20px;
+  padding: 18px 22px 16px 36px; /* 28px gutter for the binding margin */
+  background:
+    /* Faint paper grain — three soft dots, scaled-down inline SVG so no
+       extra HTTP request. Below the parchment fill so it reads as paper,
+       not noise. */
+    radial-gradient(circle at 12px 50%, rgba(79, 70, 229, 0.16) 1px, transparent 2px) 0 0 / 24px 24px repeat-y,
+    var(--color-parchment, #FDFCF8);
+  border: 1px solid #E8E2D2;
+  border-radius: 4px; /* sharper than other cards (8px) — paper, not card */
+  font-size: 14px;
+  color: var(--color-text);
+  line-height: 1.75;
+  letter-spacing: 0.01em;
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+}
+.spec-card::before {
+  /* Hand-stamped BRIEF tag — sits in the top-left binding gutter, vertical
+     text so it doesn't compete with the description for horizontal space. */
+  content: 'BRIEF';
+  position: absolute;
+  top: 12px;
+  left: 8px;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  font-weight: 700;
+  color: rgba(79, 70, 229, 0.55);
+}
+.spec-card-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 2px 0;
+  border-bottom: 1px dashed #D6CFB8;
+}
+.spec-card-tag-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--color-primary);
+  padding: 1px 6px;
+  background: rgba(79, 70, 229, 0.08);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.spec-card-tag-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #8B7E5E;
+  white-space: nowrap;
+}
+.spec-card-body {
+  /* Inside the dense paper-card, .md-prose (used for req.description) gets a
+     tighter margin profile so the body sits flush against the card edges. */
+}
+.spec-card-body .md-prose {
+  margin-bottom: 0;
+}
+.spec-card-body .md-prose > :first-child {
+  margin-top: 0;
+}
+.spec-card-body .md-prose p {
+  color: #2A2F3A;
+}
+
+/* ──────────────────────────────────────────────────────────────────────
+   Ledger — Token 消耗
+   The desktop table is reframed as a lab-notebook ledger. Numbers use
+   tabular-nums so columns line up at the decimal; row hover lifts the
+   stage-accent stripe on the left edge to anchor the eye. The hero
+   receipt (mobile) keeps its bill aesthetic — we only restyle the
+   table + section header here.
+   ────────────────────────────────────────────────────────────────────── */
+.ledger .ledger-header {
+  align-items: baseline;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+.ledger-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text);
+  text-transform: none;
+  white-space: nowrap;
+}
+.ledger-title-mark {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--color-primary);
+  border-radius: 1px;
+  transform: rotate(45deg);
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.18);
+}
+.ledger-loading {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  letter-spacing: 0.05em;
+}
+
+/* The desktop table (≥769px). Reframed as a ledger: row accent stripe,
+   tabular-nums numbers, hairline rules instead of full borders. */
+.usage-section .pr-table.table-cards {
+  margin-top: 12px;
+  font-family: var(--font-mono);
+}
+.usage-section .pr-table.table-cards thead th {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  white-space: nowrap;
+}
+.usage-section .pr-table.table-cards tbody td {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 9px 10px;
+  border-bottom: 1px solid #F1F5F9;
+  vertical-align: middle;
+}
+.usage-section .pr-table.table-cards tbody td[data-label="步骤"] {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+}
+.usage-section .pr-table.table-cards tbody tr {
+  position: relative;
+  transition: background-color 0.15s ease;
+}
+.usage-section .pr-table.table-cards tbody tr:hover {
+  background: rgba(79, 70, 229, 0.03);
+}
+.usage-section .pr-table.table-cards tbody tr.table-cards-total {
+  border-top: 1px solid var(--color-text);
+  border-bottom: 2px double var(--color-text);
+}
+.usage-section .pr-table.table-cards tbody tr.table-cards-total td {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--color-primary-hover);
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.usage-section .pr-table.table-cards tbody tr.table-cards-total td[data-label="步骤"] {
+  font-family: var(--font-sans);
+  color: var(--color-text);
+  letter-spacing: 0.04em;
+}
+
+/* The empty-state copy. Reframes the original "暂无 Token 消耗记录"
+   into a ledger-voice nudge that points to the action (run the wizard)
+   instead of apologising for missing data. */
+.usage-section .ledger-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px;
+  margin-top: 10px;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 23px,
+      rgba(79, 70, 229, 0.06) 23px,
+      rgba(79, 70, 229, 0.06) 24px
+    ),
+    var(--color-parchment, #FDFCF8);
+  border: 1px dashed #D6CFB8;
+  border-radius: 4px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.usage-section .ledger-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+.usage-section .ledger-empty strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+/* ── Tags (chips editor) ────────────────────────────────────────────────
+   Compact chips-with-input combo. Reuses the .detail-section / .ledger-title
+   framing the rest of the page already established so the editor reads as
+   one row, not a new visual concept. The chip itself borrows the violet
+   palette from .agent-server-tag so "user-supplied label" reads as one
+   visual family alongside Agent-server / developer-model chips; the
+   remove × button is a 16px square that pops on hover. The trailing
+   <input> has no border so the row visually anchors on the chips. */
+
+.tags-section {
+  padding: 12px 16px;
+}
+
+/* Compact tags strip — 压缩后的 tags 编辑区：单行 chip + input，
+   不再占用独立 .detail-section / .section-header 包装。视觉降级到
+   一行 inline，与 BRIEF 卡末尾同位置（rendered in detail-body 内）。
+   颜色 / 形状由 inline style 与现有 .req-tag-chip / .req-tag-input
+   提供；本类只负责 layout 与 padding。 */
+.tags-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 0;
+  margin-top: 4px;
+}
+.tags-compact-empty {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  letter-spacing: 0.02em;
+}
+.tags-compact-empty::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-border-strong, #94a3b8);
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+/* Mark chips (preset selector) — 头部 meta 行 inline 多选。颜色由
+   inline style 出（每个 preset 一个 hex），CSS 只负责 layout / 形状 /
+   交互态。.is-active 时背景填充 preset bg，字色 preset color。
+
+   Selector is scoped to `.detail-meta >` on purpose: `.detail-meta > *`
+   hands every direct child the shared meta-chip chrome (padding /
+   border-radius / border / font-weight). This strip is a *container* of
+   chips rather than a chip itself, so it must opt out of that chrome —
+   matching the blanket selector's specificity (0,1,0) and relying on
+   source order would be fragile, and the inherited `font-weight: 600`
+   would bold every label, flattening the .is-active weight distinction. */
+.detail-meta > .req-mark-chip-strip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-weight: 400;
+  line-height: 1;
+}
+.req-mark-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  background: transparent;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.req-mark-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.req-mark-chip.is-active {
+  font-weight: 600;
+}
+.req-mark-chip-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+.req-mark-chip-label {
+  font-size: 12px;
+  line-height: 1;
+}
+
+@media (max-width: 768px) {
+  /* Same specificity as the base rule above so it still wins on source order. */
+  .detail-meta > .req-mark-chip-strip { gap: 3px; }
+  .req-mark-chip-label { font-size: 11px; }
+}
+
+.tags-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.req-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 999px;
+  background: #F5F3FF;
+  color: #5B21B6;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  max-width: 220px;
+}
+
+.req-tag-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.req-tag-chip-remove {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: #5B21B6;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.req-tag-chip-remove:hover {
+  background: rgba(91, 33, 182, 0.15);
+  color: #4C1D95;
+}
+
+.req-tag-input {
+  flex: 0 1 200px;
+  min-width: 140px;
+  border: 1px dashed var(--color-border);
+  background: transparent;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--color-text);
+  outline: none;
+  transition: border-color 100ms ease, background-color 100ms ease;
+}
+
+.req-tag-input:focus {
+  border-color: var(--color-primary);
+  background: var(--color-surface);
+  border-style: solid;
+}
+
+.req-tag-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+/* Force-close badge — same dimensions as .status-badge but in a distinct
+   amber-grey tone so "中途关闭" reads as a different lifecycle event than
+   "开发完成" (自然 done). The closed-reason line below the chips editor
+   surfaces the user-supplied rationale so the header tooltip isn't the
+   only place to read it back. */
+.closed-badge {
+  background: #FEF3C7 !important;
+  color: #92400E !important;
+  border: 1px solid #FCD34D;
+}
+
+.closed-reason-line {
+  margin-top: 8px;
+  padding: 6px 10px;
+  background: #FFFBEB;
+  border-left: 3px solid #F59E0B;
+  border-radius: 0 4px 4px 0;
+  font-size: 12px;
+  color: #92400E;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Close confirmation modal — narrower than the knowledge modal so a long
+   reason textarea fits comfortably on a 360px phone, but keeps the same
+   .kb-modal / .modal-fullscreen framing for visual continuity. */
+.close-modal {
+  width: min(520px, 92vw);
+}
+
+@media (max-width: 768px) {
+  .tags-chip-row { gap: 4px; }
+  .req-tag-input { flex: 1 1 100%; min-width: 0; }
+}
+
+/* Design panel toolbar — v0.5.0 架构图提取 / 新建入口。display: flex 两枚
+   按钮左对齐，design-content 上方一条小工具栏。*/
+.design-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0 10px;
+  margin-bottom: -4px;
+  border-bottom: 1px dashed var(--border-color, #e5e7eb);
+}
+
+/* KnowledgeViewPage — title 旁的小工具栏 (KVP L4.2) */
+.kvp-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Design-doc export SplitButton (PDF 主路径 + Markdown 下拉). */
+.btn-group-split {
+  display: inline-flex;
+  align-items: stretch;
+  position: relative;
+}
+.btn-group-split .btn-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.btn-group-split .btn-split-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid var(--color-border, rgba(0, 0, 0, 0.1));
+  padding: 0 6px;
+  min-width: 22px;
+}
+.btn-split-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.btn-split-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  background: transparent;
+}
+.btn-split-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  background: var(--color-surface, #fff);
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  min-width: 200px;
+  padding: 4px 0;
+}
+.btn-split-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  width: 100%;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+.btn-split-item:hover {
+  background: var(--color-hover, rgba(79, 70, 229, 0.08));
+}
+
